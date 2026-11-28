@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-11-28
+
+### Added
+- **Lean 4 Formal Verification & Model-Implementation Differential Testing** (`formal/`, `tests/formal/`):
+  - Integrated `vendor/hack_cpu` git submodule to directly reuse the proven Hack 16-bit ISA specification (`HackCpuFormal.Hack.{Types,Decode,Alu,Cpu}`) and PRNG as a single source of truth.
+  - Formally modeled and proved `has` (Hack Assembler) encoding/decoding roundtrips, semantic soundness of all 28 `comp` mnemonics against the Hack ALU, 2-pass assembly invariants, and output formatter (`HACK` / `RAW` / `COE`) invertibility.
+  - Formally modeled and proved `m2h` (MSP430-to-Hack Transpiler) operand/register normalization, Hack VM semantic correctness of transpiled instructions, and 16-bit mathematical correctness of `libm2h` software arithmetic routines (`mpy`, `udivmod`, `rrc`, `rra`, `sll`).
+  - Added deterministic golden vector generator (`gen-vectors`), C differential test (`tests/formal/has_diff_test.c`), Python differential & VM execution test (`tests/formal/test_m2h_formal.py`), `Makefile` targets (`make test-formal`), and a dedicated GitHub Actions CI job.
+
+### Fixed
+- **`m2h` Non-register `rla` / `rlc` Invalid Hack Instruction**:
+  - Fixed `HackEmitter.emit_statement` emitting invalid Hack instruction `D=D+D` for non-register `rla`/`rlc` operands (e.g., `rla @r4`), which failed to assemble in `has`. Now routes through `@__M2H_TMP_VAL; M=D; D=D+M` and is formally verified on the Hack VM.
+- **`m2h` Same-Line Label Preservation**:
+  - Fixed `HackEmitter.emit_statement` dropping same-line labels (`(LABEL)`) across early-return instruction paths (`add`/`sub` `#1`/`#-1`, `inc`/`dec`, `inv`/`neg`, conditional/unconditional jumps, `call`, `ret`, `rla`/`rlc`, `br`, and status/NOP instructions).
+
 ## [0.2.0] - 2026-08-24
 
 ### Added

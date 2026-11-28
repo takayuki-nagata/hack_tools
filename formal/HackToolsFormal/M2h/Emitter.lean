@@ -241,14 +241,36 @@ def emitInstr (mn : String) (ops : List Operand) (callCounter : Nat := 0) :
     return (["@SP", "A=M", "D=M", "@SP", "M=M+1"] ++ st, callCounter)
   | "ret", [] =>
     some (["@SP", "A=M", "D=M", "@SP", "M=M+1", "A=D", "0;JMP"], callCounter)
-  | "rla", [dst] | "rlc", [dst] =>
+  | "rla", [dst] | "rlc", [dst] => do
     if dst.opType == .register then
       let s := regToHackSymbol dst.value
-      some ([s!"@{s}", "D=M", s!"@{s}", "M=D+M"], callCounter)
-    else
-      none
+      return ([s!"@{s}", "D=M", s!"@{s}", "M=D+M"], callCounter)
+    let st ← emitStoreOperand dst
+    return (emitLoadOperand dst ++ ["@__M2H_TMP_VAL", "M=D", "D=D+M"] ++ st, callCounter)
   | "nop", [] => some (["// nop"], callCounter)
   | _, _ => none
+
+/-- Pure specification of `emit_statement` with optional same-line label prefix. -/
+def emitStatement (label : Option String) (mn : String) (ops : List Operand)
+    (callCounter : Nat := 0) : Option (List String × Nat) := do
+  let (body, nextCnt) ← emitInstr mn ops callCounter
+  let prefixLines := match label with
+    | some l => [s!"({sanitizeSymbol l})"]
+    | none => []
+  return (prefixLines ++ body, nextCnt)
+
+/-- Every emitted statement with a same-line label preserves `(sanitized_label)` as its first line. -/
+theorem emitStatement_preserves_label (lbl mn : String) (ops : List Operand) (cnt : Nat)
+    (out : List String) (nextCnt : Nat)
+    (h : emitStatement (some lbl) mn ops cnt = some (out, nextCnt)) :
+    out.head? = some s!"({sanitizeSymbol lbl})" := by
+  unfold emitStatement at h
+  cases hinst : emitInstr mn ops cnt with
+  | none => simp [hinst] at h
+  | some res =>
+    simp [hinst] at h
+    rcases h with ⟨rfl, _⟩
+    rfl
 
 /-! ### Bitwise & Semantic Correctness Proofs on Hack CPU (`HackCpuFormal.Hack`) -/
 
@@ -457,5 +479,46 @@ theorem vm_rla_reg (dst : BitVec 15) (st : VmState) (hpc : st.cpu.pcReg = 0#16) 
   refine ⟨?_, hframe⟩
   rw [hdst]
   exact m2h_rla_equiv (st.ram dst)
+
+/-- Semantic correctness of non-register `rla`/`rlc` doubling sequence (`@tmp; M=D; D=D+M`):
+    Executing 3 cycles doubles `D` into `D <<< 1` while touching only `RAM[tmp]`. -/
+theorem vm_double_via_tmp (tmp : BitVec 15) (st : VmState) (hpc : st.cpu.pcReg = 0#16) :
+    let rom :=
+      [ mkA tmp
+      , mkC 0b001#3 0b0001100#7 0b000#3   -- M=D
+      , mkC 0b010#3 0b1000010#7 0b000#3 ] -- D=D+M
+    let st' := runVm rom 3 st
+    st'.cpu.dReg = st.cpu.dReg <<< 1 ∧
+    (∀ a, a ≠ tmp → st'.ram a = st.ram a) := by
+  intro rom
+  have htr : ∀ x : BitVec 15, (mkA x).truncate 15 = x := by intro x; simp only [mkA]; bv_decide
+  have hs0 : stepVm rom st =
+      { cpu := { aReg := mkA tmp, dReg := st.cpu.dReg, pcReg := 1#16 }, ram := st.ram } := by
+    have h := stepVm_mkA rom st tmp (by simp [rom, fetchRom, hpc])
+    simpa [hpc] using h
+  have hs1 : stepVm rom { cpu := { aReg := mkA tmp, dReg := st.cpu.dReg, pcReg := 1#16 }, ram := st.ram } =
+      { cpu := { aReg := mkA tmp, dReg := st.cpu.dReg, pcReg := 2#16 }
+        ram := updateRam st.ram tmp st.cpu.dReg } := by
+    have h := stepVm_mkC_nojump rom
+      { cpu := { aReg := mkA tmp, dReg := st.cpu.dReg, pcReg := 1#16 }, ram := st.ram }
+      0b001#3 0b0001100#7 (by simp [rom, fetchRom])
+    have halu : (alu st.cpu.dReg (mkA tmp) (AluCtrl.ofBitVec 0b001100#6)).out = st.cpu.dReg :=
+      alu_spec_x st.cpu.dReg (mkA tmp)
+    simpa [htr, halu] using h
+  have hs2 : stepVm rom
+      { cpu := { aReg := mkA tmp, dReg := st.cpu.dReg, pcReg := 2#16 }
+        ram := updateRam st.ram tmp st.cpu.dReg } =
+      { cpu := { aReg := mkA tmp, dReg := st.cpu.dReg + st.cpu.dReg, pcReg := 3#16 }
+        ram := updateRam st.ram tmp st.cpu.dReg } := by
+    have h := stepVm_mkC_nojump rom
+      { cpu := { aReg := mkA tmp, dReg := st.cpu.dReg, pcReg := 2#16 }
+        ram := updateRam st.ram tmp st.cpu.dReg }
+      0b010#3 0b1000010#7 (by simp [rom, fetchRom])
+    have halu : (alu st.cpu.dReg st.cpu.dReg (AluCtrl.ofBitVec 0b000010#6)).out =
+        st.cpu.dReg + st.cpu.dReg :=
+      alu_spec_x_plus_y st.cpu.dReg st.cpu.dReg
+    simpa [htr, updateRam_eq, halu] using h
+  simp only [runVm, hs0, hs1, hs2]
+  exact ⟨m2h_rla_equiv st.cpu.dReg, fun a hne => updateRam_ne _ _ _ _ hne⟩
 
 end HackToolsFormal.M2h

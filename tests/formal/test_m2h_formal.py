@@ -357,30 +357,31 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. Documented Known Bugs Discovered by Formal Verification (Deferred Fixes)
+# 4. End-to-End Regression Tests for Bugs Previously Discovered by Formal Spec
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    reason="Known bug #1: emitter.py emits invalid Hack comp 'D=D+D' for non-register rla/rlc",
-    strict=True,
-)
-def test_known_bug_rla_non_register_invalid_hack_asm(tmp_path: Path) -> None:
+def test_rla_non_register_assembles_and_executes(tmp_path: Path) -> None:
     emitter = HackEmitter(include_crt0=False)
     stmt = parse_line("rla @r4")
     assert stmt is not None
-    lines = emitter.emit_statement(stmt)
-    # Spec requires valid Hack assembly, but emitter.py currently emits invalid 'D=D+D'
-    _assemble_hack(lines, tmp_path)
+    body = emitter.emit_statement(stmt)
+    harness = body + ["(__HALT)", "@__HALT", "0;JMP"]
+    rom = _assemble_hack(harness, tmp_path)
+    # Place pointer 100 in R4, value 0x1234 at RAM[100]; expect RAM[100] == 0x2468
+    ram = _run_hack_vm(rom, {4: 100, 100: 0x1234})
+    assert ram.get(100, 0) == 0x2468
 
 
-@pytest.mark.xfail(
-    reason="Known bug #2: emitter.py drops same-line label on early return paths",
-    strict=True,
-)
-def test_known_bug_same_line_label_dropped() -> None:
+def test_same_line_label_preserved_on_all_paths() -> None:
     emitter = HackEmitter(include_crt0=False)
-    stmt = parse_line("L1: jmp L2")
-    assert stmt is not None
-    lines = emitter.emit_statement(stmt)
-    assert "(L1)" in lines
+    for asm_line, exp_label in [
+        ("L1: jmp L2", "(L1)"),
+        (".L2: add #1, r12", "(DOT_L2)"),
+        ("L3: ret", "(L3)"),
+        ("L4: rla r12", "(L4)"),
+    ]:
+        stmt = parse_line(asm_line)
+        assert stmt is not None
+        lines = emitter.emit_statement(stmt)
+        assert lines[0] == exp_label, f"Missing label for {asm_line!r}"

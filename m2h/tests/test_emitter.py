@@ -343,7 +343,29 @@ def test_emit_instructions() -> None:
 
     s = parse_line("rla @r12")
     assert s is not None
-    assert "D=D+D" in emitter.emit_statement(s)
+    rla_ind = emitter.emit_statement(s)
+    assert rla_ind[3:6] == ["@__M2H_TMP_VAL", "M=D", "D=D+M"]
+    assert "D=D+D" not in rla_ind
+
+    # Same-line label preservation across early-return instruction paths
+    for asm_line, expected_lbl in [
+        ("L_ADD1: add #1, r12", "(L_ADD1)"),
+        ("L_SUB1: sub #1, r12", "(L_SUB1)"),
+        ("L_INC: inc r12", "(L_INC)"),
+        ("L_DEC: dec r12", "(L_DEC)"),
+        ("L_INV: inv r12", "(L_INV)"),
+        ("L_NEG: neg r12", "(L_NEG)"),
+        ("L_JMP: jmp L_ADD1", "(L_JMP)"),
+        ("L_CALL: call #foo", "(L_CALL)"),
+        ("L_RET: ret", "(L_RET)"),
+        ("L_RLA: rla r12", "(L_RLA)"),
+        ("L_BR: br r12", "(L_BR)"),
+        ("L_NOP: nop", "(L_NOP)"),
+    ]:
+        s_lbl = parse_line(asm_line)
+        assert s_lbl is not None
+        emitted_lbl = emitter.emit_statement(s_lbl)
+        assert emitted_lbl[0] == expected_lbl, f"Label dropped for {asm_line!r}"
 
     s = parse_line("rlc r12")
     assert s is not None

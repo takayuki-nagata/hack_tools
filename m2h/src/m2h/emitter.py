@@ -237,9 +237,11 @@ class HackEmitter:
             if src.op_type == OperandType.IMMEDIATE and dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
                 if src.value == "1":
-                    return [f"@{sym}", "M=M+1"]
+                    out.extend([f"@{sym}", "M=M+1"])
+                    return out
                 if src.value == "-1":
-                    return [f"@{sym}", "M=M-1"]
+                    out.extend([f"@{sym}", "M=M-1"])
+                    return out
             out.extend(self.emit_load_operand(src))
             if dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
@@ -259,9 +261,11 @@ class HackEmitter:
             if src.op_type == OperandType.IMMEDIATE and dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
                 if src.value == "1":
-                    return [f"@{sym}", "M=M-1"]
+                    out.extend([f"@{sym}", "M=M-1"])
+                    return out
                 if src.value == "-1":
-                    return [f"@{sym}", "M=M+1"]
+                    out.extend([f"@{sym}", "M=M+1"])
+                    return out
             out.extend(self.emit_load_operand(src))
             if dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
@@ -358,7 +362,8 @@ class HackEmitter:
             step = 2 if mn == "incd" else 1
             if dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
-                return [f"@{sym}", "M=M+1"] * step
+                out.extend([f"@{sym}", "M=M+1"] * step)
+                return out
             out.extend(self.emit_load_operand(dst))
             out.extend(["D=D+1"] * step)
             out.extend(self.emit_store_operand(dst))
@@ -372,7 +377,8 @@ class HackEmitter:
             step = 2 if mn == "decd" else 1
             if dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
-                return [f"@{sym}", "M=M-1"] * step
+                out.extend([f"@{sym}", "M=M-1"] * step)
+                return out
             out.extend(self.emit_load_operand(dst))
             out.extend(["D=D-1"] * step)
             out.extend(self.emit_store_operand(dst))
@@ -400,7 +406,8 @@ class HackEmitter:
             dst = ops[0]
             if dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
-                return [f"@{sym}", "M=!M"]
+                out.extend([f"@{sym}", "M=!M"])
+                return out
             out.extend(self.emit_load_operand(dst))
             out.extend(["D=!D"])
             out.extend(self.emit_store_operand(dst))
@@ -413,7 +420,8 @@ class HackEmitter:
             dst = ops[0]
             if dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
-                return [f"@{sym}", "M=-M"]
+                out.extend([f"@{sym}", "M=-M"])
+                return out
             out.extend(self.emit_load_operand(dst))
             out.extend(["D=-D"])
             out.extend(self.emit_store_operand(dst))
@@ -447,31 +455,36 @@ class HackEmitter:
             if len(ops) != 1:
                 raise ValueError(f"{mn} requires 1 target operand")
             target = sanitize_symbol(ops[0].value)
-            return [f"@{target}", "D;JEQ"]
+            out.extend([f"@{target}", "D;JEQ"])
+            return out
 
         if mn in ("jne", "jnz"):
             if len(ops) != 1:
                 raise ValueError(f"{mn} requires 1 target operand")
             target = sanitize_symbol(ops[0].value)
-            return [f"@{target}", "D;JNE"]
+            out.extend([f"@{target}", "D;JNE"])
+            return out
 
         if mn in ("jge", "jhs", "jc"):
             if len(ops) != 1:
                 raise ValueError(f"{mn} requires 1 target operand")
             target = sanitize_symbol(ops[0].value)
-            return [f"@{target}", "D;JGE"]
+            out.extend([f"@{target}", "D;JGE"])
+            return out
 
         if mn in ("jl", "jn", "jnc", "jlo"):
             if len(ops) != 1:
                 raise ValueError(f"{mn} requires 1 target operand")
             target = sanitize_symbol(ops[0].value)
-            return [f"@{target}", "D;JLT"]
+            out.extend([f"@{target}", "D;JLT"])
+            return out
 
         if mn == "jmp":
             if len(ops) != 1:
                 raise ValueError("jmp requires 1 target operand")
             target = sanitize_symbol(ops[0].value)
-            return [f"@{target}", "0;JMP"]
+            out.extend([f"@{target}", "0;JMP"])
+            return out
 
         # 16. push src
         if mn == "push":
@@ -507,15 +520,21 @@ class HackEmitter:
             ]
             if target_op.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(target_op.value)
-                return push_ret + [f"@{sym}", "A=M", "0;JMP", f"({ret_lbl})"]
+                out.extend(push_ret + [f"@{sym}", "A=M", "0;JMP", f"({ret_lbl})"])
+                return out
             if target_op.op_type in (OperandType.ABSOLUTE, OperandType.IMMEDIATE):
                 fn_target = sanitize_symbol(target_op.value)
-                return push_ret + [f"@{fn_target}", "0;JMP", f"({ret_lbl})"]
-            return push_ret + self.emit_load_operand(target_op) + ["A=D", "0;JMP", f"({ret_lbl})"]
+                out.extend(push_ret + [f"@{fn_target}", "0;JMP", f"({ret_lbl})"])
+                return out
+            out.extend(
+                push_ret + self.emit_load_operand(target_op) + ["A=D", "0;JMP", f"({ret_lbl})"]
+            )
+            return out
 
         # 19. ret
         if mn == "ret":
-            return ["@SP", "A=M", "D=M", "@SP", "M=M+1", "A=D", "0;JMP"]
+            out.extend(["@SP", "A=M", "D=M", "@SP", "M=M+1", "A=D", "0;JMP"])
+            return out
 
         # 20. rla dst / rlc dst (dst = dst + dst / left shift 1 bit)
         if mn in ("rla", "rlc"):
@@ -524,9 +543,10 @@ class HackEmitter:
             dst = ops[0]
             if dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
-                return [f"@{sym}", "D=M", f"@{sym}", "M=D+M"]
+                out.extend([f"@{sym}", "D=M", f"@{sym}", "M=D+M"])
+                return out
             out.extend(self.emit_load_operand(dst))
-            out.append("D=D+D")
+            out.extend(["@__M2H_TMP_VAL", "M=D", "D=D+M"])
             out.extend(self.emit_store_operand(dst))
             return out
 
@@ -564,17 +584,20 @@ class HackEmitter:
             target_op = ops[0]
             if target_op.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(target_op.value)
-                return [f"@{sym}", "A=M", "0;JMP"]
+                out.extend([f"@{sym}", "A=M", "0;JMP"])
+                return out
             if target_op.op_type in (OperandType.ABSOLUTE, OperandType.IMMEDIATE):
                 target_sym = sanitize_symbol(target_op.value)
-                return [f"@{target_sym}", "0;JMP"]
+                out.extend([f"@{target_sym}", "0;JMP"])
+                return out
             out.extend(self.emit_load_operand(target_op))
             out.extend(["A=D", "0;JMP"])
             return out
 
         # 23. Condition / Status flags and NOP (clrc, setc, clrn, setn, clrz, setz, dint, eint, nop)
         if mn in ("clrc", "setc", "clrn", "setn", "clrz", "setz", "dint", "eint", "nop"):
-            return [f"// {mn}"]
+            out.append(f"// {mn}")
+            return out
 
         raise ValueError(f"Unsupported mnemonic: '{mn}' on line {stmt.line_number}")
 

@@ -243,10 +243,22 @@ def genM2hEmitterVectors : List String := Id.run do
     , ("pop r12", "pop", [{ opType := .register, value := "r12" }])
     , ("ret", "ret", [])
     , ("rla r12", "rla", [{ opType := .register, value := "r12" }])
+    , ("rla @r4", "rla", [{ opType := .indirect, value := "r4" }])
     , ("rlc r12", "rlc", [{ opType := .register, value := "r12" }])
+    , ("rlc 4(r1)", "rlc", [{ opType := .indexed, value := "4", reg := some "r1" }])
     , ("nop", "nop", []) ]
   for (asmLine, mn, ops) in instrCases do
     match emitInstr mn ops 0 with
+    | some (lines, _) => out := out ++ [s!"INSTR\t{asmLine}\t{joinLines lines}"]
+    | none => pure ()
+
+  let labeledCases : List (String × String × String × List Operand) :=
+    [ ("L1: jmp L2", "L1", "jmp", [{ opType := .absolute, value := "L2" }])
+    , (".L2: add #1, r12", ".L2", "add", [{ opType := .immediate, value := "1" }, { opType := .register, value := "r12" }])
+    , ("L3: ret", "L3", "ret", [])
+    , ("L4: rla r12", "L4", "rla", [{ opType := .register, value := "r12" }]) ]
+  for (asmLine, lbl, mn, ops) in labeledCases do
+    match emitStatement (some lbl) mn ops 0 with
     | some (lines, _) => out := out ++ [s!"INSTR\t{asmLine}\t{joinLines lines}"]
     | none => pure ()
 

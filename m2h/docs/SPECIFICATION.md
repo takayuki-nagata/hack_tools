@@ -198,7 +198,7 @@ The transpiled program utilizes Hack's data memory (`RAM`) as follows:
 | `call #fn` / `call fn` | Call direct subroutine (downward) | `@RET_N; D=A; @SP; M=M-1; A=M; M=D; @fn; 0;JMP; (RET_N)` |
 | `call Rn` | Call indirect subroutine via register | `@RET_N; D=A; @SP; M=M-1; A=M; M=D; @Rn; A=M; 0;JMP; (RET_N)` |
 | `ret` | Return from subroutine | `@SP; A=M; D=M; @SP; M=M+1; A=D; 0;JMP` |
-| `rla dst` / `rlc dst` | Arithmetic left shift 1 bit (`dst += dst`) | Read `dst` into `D` $\to$ `D=D+D` $\to$ Write `D` into `dst` |
+| `rla dst` / `rlc dst` | Arithmetic left shift 1 bit (`dst += dst`) | Register: `@dst; D=M; @dst; M=D+M` / Non-register: Read `dst` into `D` $\to$ `@__M2H_TMP_VAL; M=D; D=D+M` $\to$ Write `D` into `dst` |
 | `rra dst` | Arithmetic right shift 1 bit | Via `__m2h_rra` runtime helper |
 | `rrc dst` | Logical right shift 1 bit | Via `__m2h_rrc` runtime helper |
 | `br dst` | Branch to address/symbol/register | Read `dst` into `A` $\to$ `0;JMP` |

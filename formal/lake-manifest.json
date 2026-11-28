@@ -1,0 +1,14 @@
+{"version": "1.3.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"type": "path",
+   "scope": "",
+   "name": "HackCpuFormal",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "../vendor/hack_cpu/formal",
+   "copy": false,
+   "configFile": "lakefile.toml"}],
+ "name": "HackToolsFormal",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

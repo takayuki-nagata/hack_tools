@@ -81,3 +81,8 @@ build/
 .idea/
 *.swp
 *~
+
+# Lean 4 Formal Verification
+formal/.lake/
+build_formal/
+tests/formal/has_diff_test

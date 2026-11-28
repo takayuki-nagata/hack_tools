@@ -24,6 +24,8 @@ endif
 
 UNIT_TEST = tests/unit_test
 UNIT_OBJS = has/assembler.o has/parser.o has/code.o has/symbol_table.o has/output_formatter.o tests/unit_test.o
+HAS_DIFF_TEST = tests/formal/has_diff_test
+HAS_DIFF_OBJS = has/assembler.o has/parser.o has/code.o has/symbol_table.o has/output_formatter.o tests/formal/has_diff_test.o
 
 export CC CFLAGS LDFLAGS PREFIX BINDIR
 
@@ -140,9 +142,32 @@ install: has
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/has
 
+# --- Lean 4 Formal Verification & Model-Implementation Differential Tests ---
+formal-build:
+	cd formal && lake build
+
+formal-gen: formal-build
+	./formal/.lake/build/bin/gen-vectors build_formal all
+
+$(HAS_DIFF_TEST): has tests/formal/has_diff_test.o
+	$(CC) $(HAS_DIFF_OBJS) $(LDFLAGS) -o $@
+
+tests/formal/has_diff_test.o: tests/formal/has_diff_test.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+test-formal-has: formal-gen $(HAS_DIFF_TEST)
+	@./$(HAS_DIFF_TEST) build_formal
+
+test-formal-m2h: formal-gen has
+	@echo "=== Running m2h Lean 4 Formal Differential Tests ==="
+	@cd m2h && uv run pytest --no-cov ../tests/formal/test_m2h_formal.py
+
+test-formal: test-formal-has test-formal-m2h
+
 clean:
 	$(MAKE) -C has clean
-	rm -rf test_out tests/out *.gcno *.gcda *.gcov has/*.gcno has/*.gcda has/*.gcov tests/*.o tests/*.gcno tests/*.gcda tests/unit_test m2h/.coverage m2h/.pytest_cache m2h/.mypy_cache m2h/htmlcov
+	rm -rf test_out tests/out build_formal *.gcno *.gcda *.gcov has/*.gcno has/*.gcda has/*.gcov tests/*.o tests/*.gcno tests/*.gcda tests/unit_test tests/formal/*.o tests/formal/has_diff_test m2h/.coverage m2h/.pytest_cache m2h/.mypy_cache m2h/htmlcov
 
 .PHONY: all has test test-all coverage coverage-all sanitize format format-check format-all format-check-all lint lint-all install uninstall clean \
-        m2h-sync m2h-test m2h-coverage m2h-typecheck m2h-lint m2h-format m2h-format-check m2h-mutation e2e-test install-msp430-gcc
+        m2h-sync m2h-test m2h-coverage m2h-typecheck m2h-lint m2h-format m2h-format-check m2h-mutation e2e-test install-msp430-gcc \
+        formal-build formal-gen test-formal-has test-formal-m2h test-formal

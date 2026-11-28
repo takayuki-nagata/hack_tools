@@ -134,6 +134,16 @@ make format-check
 make m2h-mutation
 ```
 
+### Lean 4 Formal Verification & Differential Testing
+Requires [Lean 4 (`elan`)](https://lean-lang.org/) matching `formal/lean-toolchain` and the `vendor/hack_cpu` submodule (`git submodule update --init`):
+```bash
+make test-formal      # Verify Lean 4 proofs, generate golden vectors, and run C/Python diff tests
+make formal-build     # Check all Lean 4 proofs and build native vector generator
+make formal-gen       # Generate golden test vectors from proven Lean 4 models
+make test-formal-has  # Run has (C99) differential test against Lean 4 model
+make test-formal-m2h  # Run m2h (Python) & libm2h execution differential tests against Lean 4 model
+```
+
 ### End-to-End C Compilation Tests
 ```bash
 make e2e-test

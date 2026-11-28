@@ -5,3 +5,4 @@ import HackToolsFormal.Has.Assembler
 import HackToolsFormal.M2h.Parser
 import HackToolsFormal.M2h.Emitter
 import HackToolsFormal.M2h.Runtime
+import HackToolsFormal.Vectors

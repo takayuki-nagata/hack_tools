@@ -1,0 +1,337 @@
+import HackCpuFormal.Common.Prng
+import HackToolsFormal.Has.Code
+import HackToolsFormal.Has.Parser
+import HackToolsFormal.Has.Assembler
+import HackToolsFormal.M2h.Parser
+import HackToolsFormal.M2h.Emitter
+import HackToolsFormal.M2h.Runtime
+
+namespace HackToolsFormal.Vectors
+
+open HackCpuFormal.Common
+open HackToolsFormal.Has
+open HackToolsFormal.M2h
+
+private def hex2 (n : Nat) : String :=
+  bvToHex (BitVec.ofNat 8 n)
+
+private def hex4 (w : BitVec 16) : String :=
+  bvToHex w
+
+/-! ### 1. `has` Code Encoder Vectors (`has_code.vec`) -/
+
+def genHasCodeVectors : List String := Id.run do
+  let mut out : List String := []
+  let invalidDests := ["DM", "DA", "MA", "MDA", "X", "INVALID", "a", "m"]
+  for d in allValidDests ++ invalidDests do
+    let b := match codeDest d with | some v => v.toNat | none => 0xFF
+    out := out ++ [s!"DEST\t{d}\t{hex2 b}"]
+
+  let invalidComps := ["", "A+D", "M+D", "D+D", "1+D", "2", "0+1", "INVALID", "d", "a"]
+  for c in allValidComps ++ invalidComps do
+    let b := match codeComp c with | some v => v.toNat | none => 0xFF
+    out := out ++ [s!"COMP\t{c}\t{hex2 b}"]
+
+  let invalidJumps := ["JNZ", "JZ", "J", "jmp", "JINVALID", "JE"]
+  for j in allValidJumps ++ invalidJumps do
+    let b := match codeJump j with | some v => v.toNat | none => 0xFF
+    out := out ++ [s!"JUMP\t{j}\t{hex2 b}"]
+
+  -- Exhaustive 8 * 28 * 8 = 1792 valid CODE_COMPOSE combinations
+  for dStr in allValidDests do
+    for cStr in allValidComps do
+      for jStr in allValidJumps do
+        match codeDest dStr, codeComp cStr, codeJump jStr with
+        | some d, some c, some j =>
+          let w := codeCompose d c j
+          out := out ++ [s!"COMPOSE\t{hex2 d.toNat}\t{hex2 c.toNat}\t{hex2 j.toNat}\t{hex4 w}"]
+        | _, _, _ => pure ()
+  return out
+
+/-! ### 2. `has` 2-Pass Assembler & Formatter Vectors (`has_assembler.vec`) -/
+
+private def mkAsmCase (name : String) (lines : List String) : List String :=
+  match assembleLines lines with
+  | none =>
+    [s!"CASE|{name}|ERR"] ++
+    lines.map (fun l => s!"ASM|{l}") ++
+    ["END"]
+  | some words =>
+    [s!"CASE|{name}|OK"] ++
+    lines.map (fun l => s!"ASM|{l}") ++
+    words.map (fun w =>
+      let (hi, lo) := formatRawWord w
+      s!"WORD|{formatHackWord w}|{hex2 hi.toNat}{hex2 lo.toNat}|{formatCoeWord w}") ++
+    ["END"]
+
+private def genRandomProgram (seed : UInt32) (numLines : Nat) : List String := Id.run do
+  let mut g := Prng.init seed
+  let mut lines : List String := ["(ENTRY)"]
+  let syms := ["SP", "LCL", "ARG", "THIS", "THAT", "R0", "R5", "R12", "R15", "SCREEN", "KBD",
+               "v_alpha", "v_beta", "v_gamma", "ENTRY", "LOOP_END"]
+  for i in List.range numLines do
+    let (kind, g1) := g.nextNat 5
+    g := g1
+    if kind == 0 then
+      let (imm, g2) := g.nextNat 32768
+      g := g2
+      lines := lines ++ [s!"  @{imm}  // const {i}"]
+    else if kind == 1 then
+      let (idx, g2) := g.nextNat syms.length
+      g := g2
+      let sym := syms[idx]?.getD "R0"
+      lines := lines ++ [s!"@{sym}"]
+    else if kind == 2 then
+      let (dIdx, g2) := g.nextNat allValidDests.length
+      let (cIdx, g3) := g2.nextNat allValidComps.length
+      let (jIdx, g4) := g3.nextNat allValidJumps.length
+      g := g4
+      let d := allValidDests[dIdx]?.getD ""
+      let c := allValidComps[cIdx]?.getD "0"
+      let j := allValidJumps[jIdx]?.getD ""
+      let dPart := if d.isEmpty then "" else s!"{d}="
+      let jPart := if j.isEmpty then "" else s!";{j}"
+      lines := lines ++ [s!"  {dPart}{c}{jPart}"]
+    else if kind == 3 then
+      lines := lines ++ [s!"(LBL_{i})"]
+    else
+      lines := lines ++ ["   // blank comment line", ""]
+  lines := lines ++ ["(LOOP_END)", "@LOOP_END", "0;JMP"]
+  return lines
+
+def genHasAssemblerVectors : List String :=
+  let cases : List (String × List String) :=
+    [ ("predefined_symbols",
+        ["@SP", "@LCL", "@ARG", "@THIS", "@THAT",
+         "@R0", "@R1", "@R7", "@R15", "@SCREEN", "@KBD"])
+    , ("numeric_boundaries",
+        ["@0", "@1", "@16", "@255", "@16384", "@24576", "@32767"])
+    , ("labels_and_variables",
+        ["// Forward & backward labels",
+         "@END", "0;JMP",
+         "(START)", "@var_a", "M=1", "@var_b", "M=D+1", "@var_a", "D=M",
+         "(MID1)", "(MID2)", "@START", "D;JGT",
+         "(END)", "@var_c", "M=0"])
+    , ("comments_and_whitespace",
+        ["   // leading comment",
+         "   @ 42 // inline comment",
+         "\t D = A + 1 ; JGE // spaces inside C-instr",
+         "  (  MY_LBL  )  ",
+         "  @MY_LBL"])
+    , ("prng_prog_1", genRandomProgram 0x13572468 40)
+    , ("prng_prog_2", genRandomProgram 0x9ABCDEF1 60)
+    , ("err_const_oob", ["@32768"])
+    , ("err_negative_const", ["@-1"])
+    , ("err_empty_a", ["@"])
+    , ("err_empty_label", ["()"])
+    , ("err_unclosed_label", ["(UNCLOSED"])
+    , ("err_digit_label", ["(1BAD)"])
+    , ("err_digit_symbol", ["@1BAD"])
+    , ("err_bad_comp", ["D=D+D"])
+    , ("err_bad_dest", ["DM=0"])
+    , ("err_bad_jump", ["0;JNZ"])
+    , ("err_missing_comp", ["D="]) ]
+  (cases.map (fun (n, ls) => mkAsmCase n ls)).flatten
+
+/-! ### 3. `m2h` Parser Vectors (`m2h_parser.vec`) -/
+
+def genM2hParserVectors : List String := Id.run do
+  let mut out : List String := []
+  let regs := ["r0", "r1", "r2", "r3", "r4", "r12", "r15", "sp", "SP", "pc", "PC", "sr", "cg",
+               "r16", "foo", "  r10  "]
+  for r in regs do
+    let norm := normalizeRegisterName r
+    let isR := isRegister r
+    let hsym := if isR then regToHackSymbol norm else "-"
+    out := out ++ [s!"REG|{r}|{norm}|{boolToBit isR}|{hsym}"]
+
+  let syms := ["", ".L2", ".LC0", "main", "__mspabi_mpyi", "_foo_bar"]
+  for s in syms do
+    out := out ++ [s!"SYM|{s}|{sanitizeSymbol s}"]
+
+  let imms := ["0", "42", "-1", "(-1)", "llo(-1)", "%lo(foo)", "hlo(123)", "%hi(bar)", "((7))"]
+  for im in imms do
+    out := out ++ [s!"IMM|{im}|{normalizeImmediateExpr im}"]
+
+  let ops :=
+    [ "r4", "sp", "SP", "r12", "r15"
+    , "#0", "#1", "#-1", "#42", "#llo(-1)", "#%lo(main)"
+    , "@r4", "@sp", "@r12+", "@sp+"
+    , "0(r1)", "4(sp)", "-2(r4)", "arr(r5)"
+    , "&g_var", "my_symbol"
+    , "", "@badreg", "@badreg+", "4(badreg)" ]
+  for opStr in ops do
+    match parseOperand opStr with
+    | some op =>
+      out := out ++ [s!"OP|{opStr}|OK|{op.opType.toTag}|{op.value}|{op.reg.getD ""}"]
+    | none =>
+      out := out ++ [s!"OP|{opStr}|ERR"]
+  return out
+
+/-! ### 4. `m2h` Emitter Vectors (`m2h_emitter.vec`) -/
+
+private def joinLines (ls : List String) : String :=
+  String.intercalate "\\n" ls
+
+def genM2hEmitterVectors : List String := Id.run do
+  let mut out : List String := []
+
+  let loadOps : List (Operand × Bool) :=
+    [ ({ opType := .register, value := "r4" }, false)
+    , ({ opType := .register, value := "r1" }, false)
+    , ({ opType := .immediate, value := "0" }, false)
+    , ({ opType := .immediate, value := "1" }, false)
+    , ({ opType := .immediate, value := "-1" }, false)
+    , ({ opType := .immediate, value := "-5" }, false)
+    , ({ opType := .immediate, value := "42" }, false)
+    , ({ opType := .immediate, value := ".L1" }, false)
+    , ({ opType := .indirect, value := "r5" }, false)
+    , ({ opType := .indirectAutoinc, value := "r5" }, false)
+    , ({ opType := .indirectAutoinc, value := "r5" }, true)
+    , ({ opType := .indexed, value := "0", reg := some "r1" }, false)
+    , ({ opType := .indexed, value := "4", reg := some "r1" }, false)
+    , ({ opType := .indexed, value := "-1", reg := some "r4" }, false)
+    , ({ opType := .indexed, value := "-4", reg := some "r4" }, false)
+    , ({ opType := .absolute, value := "g_var" }, false) ]
+  for (op, isByte) in loadOps do
+    let lines := emitLoadOperand op isByte
+    out := out ++ [s!"LOAD\t{op.opType.toTag}\t{op.value}\t{op.reg.getD ""}\t{boolToBit isByte}\t{joinLines lines}"]
+
+  let storeOps : List Operand :=
+    [ { opType := .register, value := "r12" }
+    , { opType := .indirect, value := "r5" }
+    , { opType := .indexed, value := "0", reg := some "r1" }
+    , { opType := .indexed, value := "4", reg := some "r1" }
+    , { opType := .absolute, value := "g_var" }
+    , { opType := .immediate, value := "42" } ]
+  for op in storeOps do
+    match emitStoreOperand op with
+    | some lines =>
+      out := out ++ [s!"STORE\t{op.opType.toTag}\t{op.value}\t{op.reg.getD ""}\tOK\t{joinLines lines}"]
+    | none =>
+      out := out ++ [s!"STORE\t{op.opType.toTag}\t{op.value}\t{op.reg.getD ""}\tERR"]
+
+  let instrCases : List (String × String × List Operand) :=
+    [ ("mov #42, r12", "mov", [{ opType := .immediate, value := "42" }, { opType := .register, value := "r12" }])
+    , ("mov r13, r12", "mov", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("add #1, r12", "add", [{ opType := .immediate, value := "1" }, { opType := .register, value := "r12" }])
+    , ("add #-1, r12", "add", [{ opType := .immediate, value := "-1" }, { opType := .register, value := "r12" }])
+    , ("add r13, r12", "add", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("sub #1, r12", "sub", [{ opType := .immediate, value := "1" }, { opType := .register, value := "r12" }])
+    , ("sub #-1, r12", "sub", [{ opType := .immediate, value := "-1" }, { opType := .register, value := "r12" }])
+    , ("sub r13, r12", "sub", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("and r13, r12", "and", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("bis r13, r12", "bis", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("bic r13, r12", "bic", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("xor r13, r12", "xor", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("clr r12", "clr", [{ opType := .register, value := "r12" }])
+    , ("inc r12", "inc", [{ opType := .register, value := "r12" }])
+    , ("incd r12", "incd", [{ opType := .register, value := "r12" }])
+    , ("dec r12", "dec", [{ opType := .register, value := "r12" }])
+    , ("decd r12", "decd", [{ opType := .register, value := "r12" }])
+    , ("inv r12", "inv", [{ opType := .register, value := "r12" }])
+    , ("neg r12", "neg", [{ opType := .register, value := "r12" }])
+    , ("tst r12", "tst", [{ opType := .register, value := "r12" }])
+    , ("cmp r13, r12", "cmp", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("bit r13, r12", "bit", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("jeq .L2", "jeq", [{ opType := .absolute, value := ".L2" }])
+    , ("jne .L2", "jne", [{ opType := .absolute, value := ".L2" }])
+    , ("jge .L2", "jge", [{ opType := .absolute, value := ".L2" }])
+    , ("jl .L2", "jl", [{ opType := .absolute, value := ".L2" }])
+    , ("jmp .L2", "jmp", [{ opType := .absolute, value := ".L2" }])
+    , ("push r12", "push", [{ opType := .register, value := "r12" }])
+    , ("pop r12", "pop", [{ opType := .register, value := "r12" }])
+    , ("ret", "ret", [])
+    , ("rla r12", "rla", [{ opType := .register, value := "r12" }])
+    , ("rlc r12", "rlc", [{ opType := .register, value := "r12" }])
+    , ("nop", "nop", []) ]
+  for (asmLine, mn, ops) in instrCases do
+    match emitInstr mn ops 0 with
+    | some (lines, _) => out := out ++ [s!"INSTR\t{asmLine}\t{joinLines lines}"]
+    | none => pure ()
+
+  out := out ++ [s!"CRT0\t16384\tmain\t{joinLines (generateCrt0 16384 "main")}"]
+  return out
+
+/-! ### 5. `m2h` Runtime Library Vectors (`m2h_runtime.vec`) -/
+
+def genM2hRuntimeVectors : List String := Id.run do
+  let mut out : List String := []
+
+  let reqSets : List (List String) :=
+    [ [], ["main", "foo"], ["__mspabi_mpyi"], ["__divhi3"],
+      ["__mspabi_func_epilog_3"], ["__m2h_rra"], ["__ashlhi3"],
+      ["__mulhi3", "__umodhi3", "__mspabi_func_epilog_1", "__m2h_rrc", "__mspabi_slli"] ]
+  for rs in reqSets do
+    let groups := requiredRuntimeGroups rs
+    out := out ++ [s!"REQ|{String.intercalate "," rs}|{String.intercalate "," groups}"]
+
+  let mut g := Prng.init 0xCAFEBABE
+
+  -- Multiplication (boundary pairs + PRNG pairs)
+  let mpyPairs : List (BitVec 16 × BitVec 16) :=
+    [ (0#16, 0#16), (0#16, 12345#16), (1#16, 0xFFFF#16), (6#16, 7#16),
+      (0x7FFF#16, 2#16), (0x8000#16, 2#16), (0xFFFF#16, 0xFFFF#16),
+      (0x0100#16, 0x0100#16), (0x1234#16, 0x5678#16) ]
+  for (a, b) in mpyPairs do
+    out := out ++ [s!"MPY|{hex4 a}|{hex4 b}|{hex4 (mpy16 a b)}"]
+  for _ in List.range 25 do
+    let (a, g1) := g.nextBv16
+    let (b, g2) := g1.nextBv16
+    g := g2
+    out := out ++ [s!"MPY|{hex4 a}|{hex4 b}|{hex4 (mpy16 a b)}"]
+
+  -- Unsigned division & modulo (boundaries + PRNG)
+  let udivPairs : List (BitVec 16 × BitVec 16) :=
+    [ (0#16, 1#16), (42#16, 0#16), (42#16, 6#16), (43#16, 6#16),
+      (0xFFFF#16, 1#16), (0xFFFF#16, 0xFFFF#16), (0xFFFF#16, 2#16),
+      (0x8000#16, 3#16), (100#16, 1000#16) ]
+  for (a, b) in udivPairs do
+    let (q, r) := udivmod16 a b
+    out := out ++ [s!"UDIV|{hex4 a}|{hex4 b}|{hex4 q}|{hex4 r}"]
+  for _ in List.range 25 do
+    let (a, g1) := g.nextBv16
+    let (b, g2) := g1.nextBv16
+    g := g2
+    let (q, r) := udivmod16 a b
+    out := out ++ [s!"UDIV|{hex4 a}|{hex4 b}|{hex4 q}|{hex4 r}"]
+
+  -- Signed division & modulo (boundaries + PRNG)
+  let sdivPairs : List (BitVec 16 × BitVec 16) :=
+    [ (42#16, 6#16), (-42#16, 6#16), (42#16, -6#16), (-42#16, -6#16),
+      (43#16, 6#16), (-43#16, 6#16), (43#16, -6#16), (-43#16, -6#16),
+      (0#16, 5#16), (10#16, 0#16), (32767#16, 1#16), (-32767#16, 2#16) ]
+  for (a, b) in sdivPairs do
+    out := out ++ [s!"SDIV|{hex4 a}|{hex4 b}|{hex4 (divi16 a b)}|{hex4 (remi16 a b)}"]
+  for _ in List.range 25 do
+    let (a, g1) := g.nextBv16
+    let (b, g2) := g1.nextBv16
+    g := g2
+    out := out ++ [s!"SDIV|{hex4 a}|{hex4 b}|{hex4 (divi16 a b)}|{hex4 (remi16 a b)}"]
+
+  -- 1-bit right shifts (rrc & rra)
+  for x in boundary16 do
+    out := out ++ [s!"RRC|{hex4 x}|{hex4 (rrc16 x)}"]
+    out := out ++ [s!"RRA|{hex4 x}|{hex4 (rra16 x)}"]
+  for _ in List.range 20 do
+    let (x, g1) := g.nextBv16
+    g := g1
+    out := out ++ [s!"RRC|{hex4 x}|{hex4 (rrc16 x)}"]
+    out := out ++ [s!"RRA|{hex4 x}|{hex4 (rra16 x)}"]
+
+  -- Variable logical left shift (sll)
+  let sllCases : List (BitVec 16 × BitVec 16) :=
+    [ (0x0001#16, 0#16), (0x0001#16, 1#16), (0x0001#16, 15#16), (0x0001#16, 16#16),
+      (0x1234#16, 4#16), (0xABCD#16, 0#16), (0xABCD#16, 0xFFFF#16), (0x8001#16, 1#16) ]
+  for (x, n) in sllCases do
+    out := out ++ [s!"SLL|{hex4 x}|{hex4 n}|{hex4 (sll16 x n)}"]
+  for _ in List.range 15 do
+    let (x, g1) := g.nextBv16
+    let (shiftN, g2) := g1.nextNat 18
+    g := g2
+    let n := BitVec.ofNat 16 shiftN
+    out := out ++ [s!"SLL|{hex4 x}|{hex4 n}|{hex4 (sll16 x n)}"]
+
+  return out
+
+end HackToolsFormal.Vectors

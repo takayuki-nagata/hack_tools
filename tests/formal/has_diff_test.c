@@ -16,7 +16,7 @@
 #include <string.h>
 
 #define LINE_BUF_SZ 4096
-#define MAX_WORDS 4096
+#define MAX_WORDS 65536
 
 static void strip_newline(char *s) {
     size_t n = strlen(s);

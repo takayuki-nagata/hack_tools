@@ -6,7 +6,7 @@
 [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
 [![uv: Managed](https://img.shields.io/badge/Package_Manager-uv-purple.svg)](https://docs.astral.sh/uv/)
 
-A lightweight, robust toolchain for the **Hack CPU** architecture (from the *Nand2Tetris* / *The Elements of Computing Systems* project), originally built for [takayuki-nagata/hack_cpu](https://github.com/takayuki-nagata/hack_cpu).
+A lightweight, formally specified toolchain for the **Hack CPU** architecture (from the *Nand2Tetris* / *The Elements of Computing Systems* project), built for [takayuki-nagata/hack_cpu](https://github.com/takayuki-nagata/hack_cpu).
 
 ---
 
@@ -19,7 +19,7 @@ An optimizing 2-pass Hack Assembler written in standard C99.
   - **Hack binary text** (`.hack`): standard 16-character `'0'`/`'1'` ASCII strings per instruction.
   - **Raw binary** (`.bin`): 16-bit big-endian binary image.
   - **Xilinx COE** (`.coe`): Memory initialization file format for FPGA synthesis and ROM generation.
-- Supports predefined symbols (`SP`, `LCL`, `ARG`, `THIS`, `THAT`, `R0`..`R15`, `SCREEN`, `KBD`), forward/backward labels (`(LABEL)`), and variable allocation (`RAM[16..]`).
+- Supports predefined symbols (`SP`, `LCL`, `ARG`, `THIS`, `THAT`, `R0`..`R15`, `SCREEN`, `KBD`), forward/backward labels (`(LABEL)`), and variable allocation (`RAM[16..16383]`).
 
 ### 2. `hcc` (Hack C Compiler Frontend)
 An integrated compiler frontend that compiles C99 code directly into Hack machine code (`.hack`, `.bin`, `.coe`) with a single command.
@@ -46,6 +46,42 @@ A zero-runtime-dependency transpiler written in Python (managed with `uv`) that 
         ▼ (has)
 [ Hack Binary: .hack / .bin / .coe ]
 ```
+
+---
+
+## Lean 4 Formal Specification & Verification Architecture
+
+In `hack_tools`, **Lean 4 (`formal/HackToolsFormal`)** serves as a **canonical language-translation specification model (a mini-CompCert foundation)** that mathematically closes the entire semantics chain:
+
+$$\text{High-Level / MSP430 Code (\texttt{M2h})} \longrightarrow \text{Hack Assembly (\texttt{Has})} \longrightarrow \text{Machine Code} \longrightarrow \text{CPU Execution (\texttt{Hack/Vm} \& \texttt{Unified.Machine})}$$
+
+while binding the production C (`has/`) and Python (`m2h/`) implementations to the Lean 4 specification via deterministic golden-vector differential testing.
+
+### 1. Layered Formal Architecture (`formal/HackToolsFormal/`)
+- **`Hack/Vm.lean`**: Target reference virtual machine directly unified with `HackCpuFormal.Hack.Machine` (`vendor/hack_cpu`), including relocatable ROM code-slice lemmas (`RomLoadedAt`) and the cross-architecture theorem (`vm_rom_runs_identically_on_unified`) guaranteeing that any valid Hack binary executes identically on the dual-ISA Unified Hack+RV32I hardware state machine.
+- **`Has/` (`Parser.lean`, `Code.lean`, `Assembler.lean`)**: Formal grammar, algebraic C-instruction mnemonic parsers (`parseDest`, `parseComp`, `parseJump`), type-safe 15-bit symbol table (`SymTable := List (String × BitVec 15)`), 2-pass symbol resolution, and `.hack` / `.bin` / `.coe` output formatters.
+- **`M2h/` (`Parser.lean`, `Runtime.lean`, `Emitter.lean`)**: 16-register MSP430 ADT (`Reg`), operation width (`OpWidth`), stack ABI & `libm2h` software arithmetic semantics (`mpy16`, `udivmod16`, `divi16`, `remi16`, `rrc16`, `rra16`, `sll16`), and Hack assembly emission rules (`emitImm16`, `emitLoadOperand`, `emitStoreOperand`, `emitInstr`, `generateCrt0`).
+- **`Vectors.lean` / `Main.lean` (`gen-vectors`)**: Deterministic executable oracle that evaluates the proven Lean 4 functions to emit golden test vectors (`build_formal/*.vec`) for C and Python differential testing.
+
+### 2. What Lean 4 Mathematically Guarantees (Zero `sorry`, Zero `axiom`)
+- **`Has` Determinism, Injectivity & 2-Pass Resolution Soundness**:
+  - Total determinism and injectivity of `parseDest`, `parseJump`, `parseComp`, and 16-bit instruction word encoding (`encodeCInstr_word_injective`, `encodeAInstr_disjoint_encodeCInstr`).
+  - Master ALU semantic soundness (`parseComp_alu_sound`) proving every parsed Hack mnemonic computes its exact 16-bit `BitVec` expression on the Hack ALU.
+  - 2-pass symbol table monotonicity (`pass1_preserves_predefined`), label-to-PC exactness (`pass1_label_pc_correct`), variable allocation bounds below `SCREEN = 0x4000` (`pass2InstrGo_preserves_and_bounds`), and valid MSB=0 / C-instruction encoding for every assembled program (`assembleLines_all_valid`).
+- **`M2h` Semantics Preservation & `libm2h` Arithmetic Correctness**:
+  - End-to-end semantics preservation (`emit_{mov,add,sub,and,bis,rla}_reg_reg_preserves_semantics`, `emit_push_reg_preserves_semantics`): assembling `M2h.Emitter` output via `Has` and executing the resulting machine words on `Hack/Vm` produces the exact state transition specified by `M2h/Runtime`.
+  - Overflow-safe signed (`jl`, `jge`) and unsigned (`jlo`/`jnc`, `jhs`/`jc`) comparison equivalence via *Hacker's Delight* branchless bitwise formulas (`m2h_slt_formula_iff`, `m2h_ult_formula_iff`).
+  - Complete 16-bit `BitVec` proofs for `libm2h` multiplication (`mpy16_correct`), 16-iteration restoring unsigned & signed Euclidean division/modulo (`divu16_mul_add_remu16`, `remu16_lt_divisor`, `divi16_mul_add_remi16`), shifts (`rrc16_correct`, `rra16_correct`, `sll16_correct`), and 2-word stack frame operations (`execPush_execPop_roundtrip`).
+  - Whole-toolchain boot compatibility (`crt0_first_word_triggers_hack_mode`) proving `crt0` (`@16384`) automatically boots `HackCpuFormal.Unified.Machine` into `ArchMode.hack`.
+
+### 3. Implementation Trust Boundary (Differential Testing)
+- **`tests/formal/has_diff_test.c`**: Feeds `build_formal/has_code.vec` and `build_formal/has_assembler.vec` into the C99 `has` implementation and verifies bit-identical outputs across `.hack`, `.bin`, and `.coe` formats as well as exact error rejection on malformed or out-of-range inputs.
+- **`tests/formal/test_m2h_formal.py`**: Feeds `build_formal/m2h_parser.vec`, `m2h_emitter.vec`, and `m2h_runtime.vec` into the Python `m2h` implementation, assembles generated routines with `has`, and executes the resulting machine code on a cycle-accurate Hack VM against the Lean 4 oracle.
+
+### 4. Explicit Non-Goals of the Lean 4 Formal Model
+To maintain a clean separation of concerns, the Lean 4 specification intentionally does **not** verify:
+- **C implementation (`has/`) memory safety, buffer overflows, or undefined behavior (UB)** — these are verified via C compiler warnings (`-Wall -Wextra -Wpedantic -Wconversion -Werror`), sanitizers (ASan/UBSan), and C unit tests (`tests/unit_test.c`).
+- **Python implementation (`m2h/`) CLI argument parsing, file I/O, or runtime exception handling** — these are verified via `mypy` strict type checking, `ruff` static analysis, `pytest` unit/coverage suites (`100%` line/branch target), and `mutmut` mutation testing.
 
 ---
 
@@ -162,7 +198,7 @@ Runs comprehensive verification against 16 real-world C benchmarks in `tests/c/`
 
 ## Related Projects
 
-- [takayuki-nagata/hack_cpu](https://github.com/takayuki-nagata/hack_cpu): Hardware implementation of the Hack CPU in Verilog/HDL.
+- [takayuki-nagata/hack_cpu](https://github.com/takayuki-nagata/hack_cpu): Formally verified VHDL hardware implementation of the dual-ISA Unified Hack + RISC-V (`RV32I`) CPU (`HackCpuFormal`).
 
 ---
 

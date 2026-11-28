@@ -18,6 +18,7 @@ from m2h.parser import (
     is_register,
     normalize_immediate_expr,
     normalize_register_name,
+    parse_assembly,
     parse_line,
     parse_operand,
 )
@@ -90,6 +91,26 @@ def test_m2h_parser_formal_vectors() -> None:
                 assert got.value == exp_val, f"parse_operand({raw!r}) value"
                 assert (got.reg or "") == exp_reg, f"parse_operand({raw!r}) reg"
             checked += 1
+        elif kind == "LINE":
+            raw = parts[1]
+            status = parts[2]
+            if status == "NONE":
+                assert parse_line(raw) is None, f"parse_line({raw!r}) expected None"
+            elif status == "ERR":
+                with pytest.raises(ValueError):
+                    parse_line(raw)
+            else:
+                _, _, _, exp_lbl, exp_mn, exp_w, exp_ops = parts
+                stmt = parse_line(raw)
+                assert stmt is not None, f"parse_line({raw!r}) returned None"
+                assert (stmt.label or "") == exp_lbl, f"parse_line({raw!r}) label"
+                assert (stmt.mnemonic or "") == exp_mn, f"parse_line({raw!r}) mnemonic"
+                if stmt.mnemonic and (".b" in raw or ".w" in raw):
+                    got_w = "B" if getattr(stmt, "is_byte", False) else "W"
+                    assert got_w == exp_w, f"parse_line({raw!r}) width: got {got_w}, exp {exp_w}"
+                got_ops = ",".join(f"{o.op_type.name}:{o.value}" for o in stmt.operands)
+                assert got_ops == exp_ops, f"parse_line({raw!r}) operands"
+            checked += 1
     assert checked > 0
 
 
@@ -126,6 +147,7 @@ def test_m2h_emitter_formal_vectors() -> None:
             _, asm_line, exp_joined = parts
             stmt = parse_line(asm_line)
             assert stmt is not None
+            emitter.call_counter = 0
             got = emitter.emit_statement(stmt)
             assert got == exp_joined.split("\\n"), f"INSTR {asm_line!r}"
             checked += 1
@@ -233,6 +255,7 @@ def _build_routine_rom(entry: str, routine_lines: list[str], tmp_path: Path) -> 
         "D=A",
         "@SP",
         "M=M-1",
+        "M=M-1",
         "A=M",
         "M=D",
         f"@{entry}",
@@ -269,6 +292,7 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
             "@__SHIFT_DONE",
             "D=A",
             "@SP",
+            "M=M-1",
             "M=M-1",
             "A=M",
             "M=D",
@@ -351,6 +375,19 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
             x, n, exp = int(parts[1], 16), int(parts[2], 16), int(parts[3], 16)
             ram = _run_hack_vm(sll_rom, {12: x, 13: n})
             assert ram.get(12, 0) == exp, f"SLL {x:#06x} << {n:#06x}"
+            checked += 1
+
+        elif kind == "E2E":
+            _, name, exp_hex, joined_asm = parts
+            exp_r12 = int(exp_hex, 16)
+            msp_source = "\n".join(joined_asm.split("\\n")) + "\n"
+            emitter = HackEmitter(include_crt0=True)
+            hack_asm = emitter.emit_program(parse_assembly(msp_source)).splitlines()
+            rom = _assemble_hack(hack_asm, tmp_path)
+            ram = _run_hack_vm(rom, {})
+            assert ram.get(12, 0) == exp_r12, (
+                f"E2E {name}: got R12={ram.get(12, 0):#06x}, expected {exp_r12:#06x}"
+            )
             checked += 1
 
     assert checked > 0

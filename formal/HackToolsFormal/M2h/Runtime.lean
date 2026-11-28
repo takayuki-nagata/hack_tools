@@ -1,6 +1,157 @@
 import Std.Tactic.BVDecide
+import HackToolsFormal.Hack.Vm
+import HackToolsFormal.M2h.Parser
 
 namespace HackToolsFormal.M2h
+
+open HackCpuFormal.Hack
+open HackToolsFormal.Hack
+
+/-! ### Source-Level `M2h` Architectural State, Comparison, and Stack ABI Semantics -/
+
+/-- MSP430 comparison state captured by `cmp src, dst` / `tst dst`. -/
+structure CmpState where
+  diff : BitVec 16 := 0#16
+  dst  : BitVec 16 := 0#16
+  src  : BitVec 16 := 0#16
+  deriving Repr, BEq, DecidableEq
+
+/-- Source-level `M2h` architectural state:
+    - `regs`: 16 MSP430 registers (`r0..r15`, with `r1 = SP`)
+    - `cmp`: most recent comparison state
+    - `mem`: 32K×16-bit data/stack memory space -/
+structure State where
+  regs : Reg → BitVec 16 := fun _ => 0#16
+  cmp  : CmpState := {}
+  mem  : Ram := fun _ => 0#16
+
+def State.readReg (s : State) (r : Reg) : BitVec 16 :=
+  s.regs r
+
+def State.writeReg (s : State) (r : Reg) (v : BitVec 16) : State :=
+  { s with regs := fun r' => if r' = r then v else s.regs r' }
+
+@[simp]
+theorem State.readReg_writeReg_self (s : State) (r : Reg) (v : BitVec 16) :
+    (s.writeReg r v).readReg r = v := by
+  simp [State.readReg, State.writeReg]
+
+@[simp]
+theorem State.readReg_writeReg_ne (s : State) (r other : Reg) (v : BitVec 16)
+    (h : other ≠ r) :
+    (s.writeReg r v).readReg other = s.readReg other := by
+  simp [State.readReg, State.writeReg, h]
+
+/-- Apply `.w` (16-bit identity) or `.b` (8-bit zero-extension `v & 0x00FF`) width mask. -/
+def OpWidth.mask (w : OpWidth) (v : BitVec 16) : BitVec 16 :=
+  match w with
+  | .word => v
+  | .byte => v &&& 0x00FF#16
+
+/-- Pointer increment stride for `@Rn+` indirect autoincrement (`+2` for `.w`, `+1` for `.b`). -/
+def OpWidth.autoIncStride (w : OpWidth) : BitVec 16 :=
+  match w with
+  | .word => 2#16
+  | .byte => 1#16
+
+/-- Canonical binary ALU operations in `M2h`. -/
+inductive BinAluOp where
+  | mov | add | sub | and_ | bis | bic | xor
+  deriving Repr, BEq, DecidableEq
+
+/-- Evaluate a binary ALU operation on `(srcVal, dstVal)` with operand width `w`. -/
+def BinAluOp.eval (op : BinAluOp) (w : OpWidth) (srcVal dstVal : BitVec 16) : BitVec 16 :=
+  let s := w.mask srcVal
+  let d := w.mask dstVal
+  let raw :=
+    match op with
+    | .mov  => s
+    | .add  => s + d
+    | .sub  => d - s
+    | .and_ => s &&& d
+    | .bis  => s ||| d
+    | .bic  => (~~~s) &&& d
+    | .xor  => s ^^^ d
+  w.mask raw
+
+/-- Evaluate `cmp src, dst` (`dst - src`) into a `CmpState`. -/
+def evalCmp (w : OpWidth) (srcVal dstVal : BitVec 16) : CmpState :=
+  let s := w.mask srcVal
+  let d := w.mask dstVal
+  { diff := d - s, dst := d, src := s }
+
+/-- Canonical conditional and unconditional jump kinds in `M2h`. -/
+inductive BranchKind where
+  | jeq  -- `jeq` / `jz`  (`dst == src`)
+  | jne  -- `jne` / `jnz` (`dst != src`)
+  | jn   -- `jn`          (`(dst - src) <s 0`, i.e., `diff.msb`)
+  | jl   -- `jl`          (signed `dst <s src`, overflow-safe `BitVec.slt dst src`)
+  | jge  -- `jge`         (signed `dst >=s src`, overflow-safe `BitVec.sle src dst`)
+  | jlo  -- `jlo` / `jnc` (unsigned `dst <u src`, `BitVec.ult dst src`)
+  | jhs  -- `jhs` / `jc`  (unsigned `dst >=u src`, `BitVec.ule src dst`)
+  | jmp  -- `jmp`         (unconditional)
+  deriving Repr, BEq, DecidableEq
+
+/-- Mathematical specification of branch condition evaluation on `CmpState`. -/
+def BranchKind.eval (bk : BranchKind) (c : CmpState) : Bool :=
+  match bk with
+  | .jeq => c.diff == 0#16
+  | .jne => c.diff != 0#16
+  | .jn  => c.diff.msb
+  | .jl  => BitVec.slt c.dst c.src
+  | .jge => BitVec.sle c.src c.dst
+  | .jlo => BitVec.ult c.dst c.src
+  | .jhs => BitVec.ule c.src c.dst
+  | .jmp => true
+
+/-- MSP430 GCC ABI 2-word downward stack push (`SP := SP - 2; Mem[SP] := val`). -/
+def execPush (s : State) (val : BitVec 16) : State :=
+  let sp' := s.readReg .r1 - 2#16
+  let s1 := s.writeReg .r1 sp'
+  { s1 with mem := updateRam s1.mem (sp'.truncate 15) val }
+
+/-- MSP430 GCC ABI 2-word downward stack pop (`val := Mem[SP]; SP := SP + 2; dst := val`). -/
+def execPop (s : State) (dst : Reg) : State :=
+  let sp := s.readReg .r1
+  let val := s.mem (sp.truncate 15)
+  let s1 := s.writeReg .r1 (sp + 2#16)
+  s1.writeReg dst val
+
+/-- Callee-saved register pop sequence for `__mspabi_func_epilog_k` (`k ∈ 1..7`). -/
+def epilogPopRegs (k : Nat) : List Reg :=
+  ([.r4, .r5, .r6, .r7, .r8, .r9, .r10]).drop (7 - min k 7)
+
+/-- Execute `__mspabi_func_epilog_k`: pop `k` callee-saved registers (`R(11-k)..R10`)
+    followed by the return address at `+2` stack stride. -/
+def execEpilog (k : Nat) (s : State) : State × BitVec 16 :=
+  let sAfterRegs := (epilogPopRegs k).foldl execPop s
+  let sp := sAfterRegs.readReg .r1
+  let retAddr := sAfterRegs.mem (sp.truncate 15)
+  let sFinal := sAfterRegs.writeReg .r1 (sp + 2#16)
+  (sFinal, retAddr)
+
+theorem execPush_execPop_roundtrip (s : State) (dst : Reg) (val : BitVec 16)
+    (hdst : dst ≠ .r1) :
+    let s' := execPop (execPush s val) dst
+    s'.readReg .r1 = s.readReg .r1 ∧
+    s'.readReg dst = val ∧
+    (∀ r, r ≠ .r1 → r ≠ dst → s'.readReg r = s.readReg r) := by
+  have hsp : (s.readReg .r1 - 2#16) + 2#16 = s.readReg .r1 := by bv_decide
+  have hmem : (execPush s val).mem (((execPush s val).readReg .r1).truncate 15) = val := by
+    simp [execPush, State.readReg, State.writeReg]
+  have hsp1 : (execPush s val).readReg .r1 + 2#16 = s.readReg .r1 := by
+    simpa [execPush, State.readReg, State.writeReg] using hsp
+  refine ⟨?_, ?_, ?_⟩
+  · dsimp only [execPop]
+    rw [State.readReg_writeReg_ne _ dst .r1 _ (Ne.symm hdst),
+        State.readReg_writeReg_self, hsp1]
+  · dsimp only [execPop]
+    rw [State.readReg_writeReg_self, hmem]
+  · intro r hr1 hrd
+    dsimp only [execPop]
+    rw [State.readReg_writeReg_ne _ dst r _ hrd,
+        State.readReg_writeReg_ne _ .r1 r _ hr1]
+    simp [execPush, State.readReg, State.writeReg, hr1]
 
 /-! ### Runtime Library Symbol Selection (`m2h/src/m2h/runtime.py`) -/
 
@@ -36,24 +187,33 @@ def mpy16Loop : Nat → BitVec 16 → BitVec 16 → BitVec 16 → BitVec 16 → 
 def mpy16 (a b : BitVec 16) : BitVec 16 :=
   mpy16Loop 16 a b 1#16 0#16
 
+/-- Unsigned comparison `r2 ≥u b` implemented via signed checks in `__m2h_udivmod` (`runtime.py`). -/
+def udivGe (r2 b : BitVec 16) : Bool :=
+  if r2.msb then
+    if !b.msb then true
+    else !(r2 - b).msb
+  else
+    if b.msb then false
+    else !(r2 - b).msb
+
+/-- Next remainder after shifting the MSB of `a` into `r` (`2*r + a[15]`) and trial-subtracting `b`. -/
+def udivStepR (a b r : BitVec 16) : BitVec 16 :=
+  let r1 := r + r
+  let r2 := if a.msb then r1 + 1#16 else r1
+  if udivGe r2 b then r2 - b else r2
+
+/-- Next quotient after shifting the comparison bit `udivGe r2 b` into `q`. -/
+def udivStepQ (a b q r : BitVec 16) : BitVec 16 :=
+  let r1 := r + r
+  let r2 := if a.msb then r1 + 1#16 else r1
+  let q1 := q + q
+  if udivGe r2 b then q1 + 1#16 else q1
+
 /-- Exact 16-iteration unsigned restoring binary long division matching `__m2h_udivmod` (`runtime.py`). -/
 def udivmod16Loop : Nat → BitVec 16 → BitVec 16 → BitVec 16 → BitVec 16 → BitVec 16 × BitVec 16
   | 0, _, _, q, r => (q, r)
   | n + 1, a, b, q, r =>
-    let r1 := r + r
-    let r2 := if a.msb then r1 + 1#16 else r1
-    let a' := a + a
-    let q1 := q + q
-    -- Unsigned comparison `r2 ≥ b` implemented via signed checks in Hack assembly
-    let ge : Bool :=
-      if r2.msb then
-        if !b.msb then true
-        else !(r2 - b).msb
-      else
-        if b.msb then false
-        else !(r2 - b).msb
-    let (q', r') := if ge then (q1 + 1#16, r2 - b) else (q1, r2)
-    udivmod16Loop n a' b q' r'
+    udivmod16Loop n (a + a) b (udivStepQ a b q r) (udivStepR a b r)
 
 def udivmod16 (a b : BitVec 16) : BitVec 16 × BitVec 16 :=
   if b == 0#16 then (0#16, 0#16)
@@ -64,17 +224,18 @@ def remu16 (a b : BitVec 16) : BitVec 16 := (udivmod16 a b).2
 
 /-- Signed 16-bit division matching `__mspabi_divi` (`runtime.py`). -/
 def divi16 (a b : BitVec 16) : BitVec 16 :=
-  let (aAbs, sgn1) := if a.msb then (-a, true) else (a, false)
-  let (bAbs, sgn2) := if b.msb then (-b, !sgn1) else (b, sgn1)
+  let aAbs := if a.msb then -a else a
+  let bAbs := if b.msb then -b else b
+  let sgnQ := if b.msb then !a.msb else a.msb
   let q := (udivmod16 aAbs bAbs).1
-  if sgn2 then -q else q
+  if sgnQ then -q else q
 
 /-- Signed 16-bit remainder matching `__mspabi_remi` (`runtime.py`). -/
 def remi16 (a b : BitVec 16) : BitVec 16 :=
-  let (aAbs, sgnR) := if a.msb then (-a, true) else (a, false)
+  let aAbs := if a.msb then -a else a
   let bAbs := if b.msb then -b else b
   let r := (udivmod16 aAbs bAbs).2
-  if sgnR then -r else r
+  if a.msb then -r else r
 
 /-- Exact 15-iteration logical right shift 1 bit matching `__m2h_rrc` (`runtime.py`). -/
 def rrc16Loop : Nat → BitVec 16 → BitVec 16 → BitVec 16 → BitVec 16 → BitVec 16
@@ -143,16 +304,181 @@ theorem mpy16_correct (a b : BitVec 16) :
 
 /-- Unsigned comparison used inside `__m2h_udivmod` is bit-exact with `BitVec.ule b r2`. -/
 theorem udivmod_cmp_equiv (r2 b : BitVec 16) :
-    (if r2.msb then
-      if !b.msb then true else !(r2 - b).msb
-    else
-      if b.msb then false else !(r2 - b).msb) = BitVec.ule b r2 := by
+    udivGe r2 b = BitVec.ule b r2 := by
+  simp only [udivGe]
   bv_decide
 
 /-- Division by zero returns `(0, 0)` in `__m2h_udivmod`. -/
 theorem udivmod16_div_zero (a : BitVec 16) :
     udivmod16 a 0#16 = (0#16, 0#16) := by
   simp [udivmod16]
+
+/-! #### Inductive Invariant Proof of 16-Bit Restoring Division (`__m2h_udivmod`) -/
+
+/-- Auxiliary bit-shift accumulator: shifts the top `k` bits of `a` into `acc`. -/
+def shiftInLoop : Nat → BitVec 16 → BitVec 16 → BitVec 16
+  | 0, _, acc => acc
+  | n + 1, a, acc =>
+    shiftInLoop n (a + a) ((acc + acc) + (if a.msb then 1#16 else 0#16))
+
+/-- Shifting all 16 bits of `a` into `0#16` reconstructs `a` identically. -/
+theorem shiftInLoop_16_zero (a : BitVec 16) :
+    shiftInLoop 16 a 0#16 = a := by
+  simp only [shiftInLoop]
+  bv_decide
+
+/-- Single-step algebraic division invariant:
+    Whether trial subtraction succeeds (`udivGe = true`) or not (`udivGe = false`),
+    `b * q' + r' = 2 * (b * q + r) + a[15]`. -/
+theorem udivStep_mul_add (a b q r : BitVec 16) :
+    b * udivStepQ a b q r + udivStepR a b r =
+      ((b * q + r) + (b * q + r)) + (if a.msb then 1#16 else 0#16) := by
+  unfold udivStepQ udivStepR
+  dsimp only []
+  have h1 : ∀ (bq r2 : BitVec 16), bq + b * 1#16 + (r2 - b) = bq + r2 := by
+    intro bq r2; bv_decide
+  have h2 : ∀ (x y z : BitVec 16), (x + x) + ((y + y) + z) = ((x + y) + (x + y)) + z := by
+    intro x y z; bv_decide
+  have h3 : ∀ (x y : BitVec 16), (x + x) + (y + y) = ((x + y) + (x + y)) + 0#16 := by
+    intro x y; bv_decide
+  split <;> split
+  · rw [BitVec.mul_add, BitVec.mul_add, h1, h2]
+  · rw [BitVec.mul_add, h2]
+  · rw [BitVec.mul_add, BitVec.mul_add, h1, h3]
+  · rw [BitVec.mul_add, h3]
+
+/-- Multi-step algebraic invariant for `udivmod16Loop`:
+    After `k` restoring division steps, `b * q_final + r_final = shiftInLoop k a (b * q + r)`. -/
+theorem udivmod16Loop_mul_add (k : Nat) (a b q r : BitVec 16) :
+    let res := udivmod16Loop k a b q r
+    b * res.1 + res.2 = shiftInLoop k a (b * q + r) := by
+  induction k generalizing a q r with
+  | zero => simp [udivmod16Loop, shiftInLoop]
+  | succ n ih =>
+    simp only [udivmod16Loop, shiftInLoop]
+    have hstep := ih (a + a) (udivStepQ a b q r) (udivStepR a b r)
+    dsimp only [] at hstep
+    rw [hstep, udivStep_mul_add]
+
+/-- **Theorem 1 (Euclidean Division Identity for `divu16` & `remu16`)**:
+    For all $2^{32}$ pairs `(a, b : BitVec 16)` with `b ≠ 0#16`, the quotient `divu16 a b`
+    and remainder `remu16 a b` satisfy the exact division identity `b * divu16 a b + remu16 a b = a`. -/
+theorem divu16_mul_add_remu16 (a b : BitVec 16) (hb : b ≠ 0#16) :
+    b * divu16 a b + remu16 a b = a := by
+  have hne : (b == 0#16) = false := beq_eq_false_iff_ne.mpr hb
+  unfold divu16 remu16 udivmod16
+  simp only [hne, Bool.false_eq_true, ↓reduceIte]
+  have halg := udivmod16Loop_mul_add 16 a b 0#16 0#16
+  dsimp only [] at halg
+  have hzero : b * 0#16 + 0#16 = 0#16 := by simp
+  rw [hzero, shiftInLoop_16_zero] at halg
+  exact halg
+
+/-- Single-step remainder bound preservation:
+    Whenever `r <u b` and `r < 32768` (`r.msb = false`, so `2*r + a[15]` does not wrap 16 bits),
+    the next remainder `udivStepR a b r` satisfies `udivStepR a b r <u b`. -/
+theorem udivStepR_lt_b (a b r : BitVec 16)
+    (hmsb : r.msb = false) (hlt : BitVec.ult r b = true) :
+    BitVec.ult (udivStepR a b r) b = true := by
+  simp only [udivStepR, udivGe]
+  bv_decide
+
+/-- Single-step bit-width growth bound on the remainder:
+    Because `udivStepR a b r ≤u 2*r + a[15]`, if `r ≤u maxR` and `maxR.msb = false`,
+    then `udivStepR a b r ≤u (maxR + maxR) + 1#16`. -/
+theorem udivStepR_width_bound (a b r maxR : BitVec 16)
+    (hmsb : maxR.msb = false) (hr : BitVec.ule r maxR = true) :
+    BitVec.ule (udivStepR a b r) ((maxR + maxR) + 1#16) = true := by
+  simp only [udivStepR, udivGe]
+  bv_decide
+
+private theorem maxR_msb_implies_r_msb_false (r maxR : BitVec 16)
+    (hmax : maxR.msb = false) (hr : BitVec.ule r maxR = true) :
+    r.msb = false := by
+  bv_decide
+
+/-- Iterate `m ↦ 2*m + 1` (`j` steps) to track the maximum possible remainder width at step `j`. -/
+def iterMaxR : Nat → BitVec 16 → BitVec 16
+  | 0, m => m
+  | j + 1, m => iterMaxR j ((m + m) + 1#16)
+
+/-- Multi-step remainder bound invariant over `k` steps with upper bound `maxR`:
+    If `r <u b`, `r ≤u maxR`, and `iterMaxR j maxR` has `msb = false` for all `j < k`,
+    then after `k` steps of `udivmod16Loop`, the final remainder is strictly less than `b`. -/
+theorem udivmod16Loop_rem_lt (k : Nat) (a b q r maxR : BitVec 16)
+    (hlt : BitVec.ult r b = true)
+    (hr : BitVec.ule r maxR = true)
+    (hmax : ∀ j < k, (iterMaxR j maxR).msb = false) :
+    BitVec.ult (udivmod16Loop k a b q r).2 b = true := by
+  induction k generalizing a q r maxR with
+  | zero => exact hlt
+  | succ n ih =>
+    have hm0 : maxR.msb = false := hmax 0 (Nat.zero_lt_succ n)
+    have hrmsb : r.msb = false := maxR_msb_implies_r_msb_false r maxR hm0 hr
+    have hlt' := udivStepR_lt_b a b r hrmsb hlt
+    have hr' := udivStepR_width_bound a b r maxR hm0 hr
+    have hmax' : ∀ j < n, (iterMaxR j ((maxR + maxR) + 1#16)).msb = false := by
+      intro j hj
+      exact hmax (j + 1) (by omega)
+    simp only [udivmod16Loop]
+    exact ih (a + a) (udivStepQ a b q r) (udivStepR a b r) ((maxR + maxR) + 1#16) hlt' hr' hmax'
+
+/-- **Theorem 2 (Strict Remainder Upper Bound for `remu16`)**:
+    For all $2^{32}$ pairs `(a, b : BitVec 16)` with `b ≠ 0#16`, the remainder produced by
+    `__m2h_udivmod` is strictly less than the divisor (`BitVec.ult (remu16 a b) b = true`). -/
+theorem remu16_lt_divisor (a b : BitVec 16) (hb : b ≠ 0#16) :
+    BitVec.ult (remu16 a b) b = true := by
+  have hne : (b == 0#16) = false := beq_eq_false_iff_ne.mpr hb
+  have h0lt : BitVec.ult 0#16 b = true := by bv_decide
+  have h0le : BitVec.ule 0#16 0#16 = true := by decide
+  have hmax16 : ∀ j < 16, (iterMaxR j 0#16).msb = false := by decide
+  unfold remu16 udivmod16
+  simp only [hne, Bool.false_eq_true, ↓reduceIte]
+  exact udivmod16Loop_rem_lt 16 a b 0#16 0#16 0#16 h0lt h0le hmax16
+
+/-- Division by 1 returns `(a, 0)` for all `a : BitVec 16`. -/
+theorem udivmod16_div_one (a : BitVec 16) :
+    divu16 a 1#16 = a ∧ remu16 a 1#16 = 0#16 := by
+  have hmul := divu16_mul_add_remu16 a 1#16 (by decide)
+  have hlt := remu16_lt_divisor a 1#16 (by decide)
+  have hr0 : remu16 a 1#16 = 0#16 := by revert hlt; generalize remu16 a 1#16 = r; bv_decide
+  refine ⟨?_, hr0⟩
+  rw [hr0] at hmul
+  simpa using hmul
+
+private theorem signed_div_rem_alg (a b q r : BitVec 16)
+    (halg : (if b.msb then -b else b) * q + r = (if a.msb then -a else a)) :
+    b * (if (if b.msb then !a.msb else a.msb) then -q else q) + (if a.msb then -r else r) = a := by
+  have hlin : ∀ (sa sb : Bool) (bq r a : BitVec 16),
+      (if sb then -bq else bq) + r = (if sa then -a else a) →
+      (if (if sb then !sa else sa) then -bq else bq) + (if sa then -r else r) = a := by
+    intro sa sb bq r' a'; bv_decide
+  have hlhs : (if b.msb then -b else b) * q = (if b.msb then -(b * q) else b * q) := by
+    cases b.msb <;> simp [BitVec.neg_mul]
+  have hrhs : b * (if (if b.msb then !a.msb else a.msb) then -q else q) =
+      (if (if b.msb then !a.msb else a.msb) then -(b * q) else b * q) := by
+    cases (if b.msb then !a.msb else a.msb) <;> simp [BitVec.mul_neg]
+  rw [hrhs]
+  apply hlin a.msb b.msb (b * q) r a
+  rw [← hlhs]
+  exact halg
+
+/-- **Theorem 3 (Signed Euclidean Division Identity for `divi16` & `remi16`)**:
+    For all $2^{32}$ signed 16-bit pairs `(a, b : BitVec 16)` with `b ≠ 0#16`,
+    `__mspabi_divi` (`divi16 a b`) and `__mspabi_remi` (`remi16 a b`) satisfy the exact
+    Euclidean identity `b * divi16 a b + remi16 a b = a`. -/
+theorem divi16_mul_add_remi16 (a b : BitVec 16) (hb : b ≠ 0#16) :
+    b * divi16 a b + remi16 a b = a := by
+  have hbAbs : (if b.msb then -b else b) ≠ 0#16 := by bv_decide
+  exact signed_div_rem_alg a b _ _
+    (divu16_mul_add_remu16 (if a.msb then -a else a) (if b.msb then -b else b) hbAbs)
+
+/-- For non-negative signed 16-bit operands (`a.msb = false`, `b.msb = false`),
+    `divi16` and `remi16` agree identically with unsigned `divu16` and `remu16`. -/
+theorem divi16_remi16_nonneg_eq (a b : BitVec 16)
+    (ha : a.msb = false) (hb : b.msb = false) :
+    divi16 a b = divu16 a b ∧ remi16 a b = remu16 a b := by
+  simp [divi16, remi16, divu16, remu16, ha, hb]
 
 /-- `__m2h_rrc` computes exact 1-bit logical right shift `x >>> 1` for all `x : BitVec 16`. -/
 theorem rrc16_correct (x : BitVec 16) :

@@ -43,14 +43,24 @@ def parseDecimalNat (s : String) : Option Nat :=
   else
     none
 
-/-- Parsed Hack assembly command. -/
+/-- Parsed Hack assembly command AST. -/
 inductive Command where
   | aCmd (symbol : String)
   | lCmd (symbol : String)
   | cCmd (dest : String) (comp : String) (jump : String)
   deriving Repr, BEq, DecidableEq
 
-private def splitOnce (cs : List Char) (sep : Char) : Option (List Char × List Char) :=
+/-- Render a `Command` back into its canonical cleaned Hack assembly string. -/
+def Command.toAsm : Command → String
+  | .aCmd sym => "@" ++ sym
+  | .lCmd sym => "(" ++ sym ++ ")"
+  | .cCmd dest comp jump =>
+    let dPart := if dest.isEmpty then "" else dest ++ "="
+    let jPart := if jump.isEmpty then "" else ";" ++ jump
+    dPart ++ comp ++ jPart
+
+/-- Split a character list at the first occurrence of `sep`. -/
+def splitOnce (cs : List Char) (sep : Char) : Option (List Char × List Char) :=
   let rec go (acc : List Char) : List Char → Option (List Char × List Char)
     | [] => none
     | c :: rest =>
@@ -58,7 +68,9 @@ private def splitOnce (cs : List Char) (sep : Char) : Option (List Char × List 
       else go (c :: acc) rest
   go [] cs
 
-/-- Parse a cleaned non-empty Hack assembly command (matching `has/parser.c`). -/
+/-- Parse a cleaned non-empty Hack assembly command.
+    Canonical grammar rule: label declarations `(SYMBOL)` must not have trailing
+    characters after the closing parenthesis `)`. -/
 def parseCleanCommand (cmd : String) : Option Command :=
   match cmd.toList with
   | [] => none
@@ -68,8 +80,8 @@ def parseCleanCommand (cmd : String) : Option Command :=
   | '(' :: rest =>
     match splitOnce rest ')' with
     | none => none
-    | some (lbl, _) =>
-      if lbl.isEmpty || lbl.length ≥ 256 then none
+    | some (lbl, trailing) =>
+      if lbl.isEmpty || lbl.length ≥ 256 || !trailing.isEmpty then none
       else some (.lCmd (String.ofList lbl))
   | cs =>
     let (destChars, afterEq) :=
@@ -97,7 +109,7 @@ def parseCleanCommand (cmd : String) : Option Command :=
         let jumpStr := match jumpOpt with | some j => String.ofList j | none => ""
         some (.cCmd destStr (String.ofList compChars) jumpStr)
 
-/-! ### Parser Invariants & Theorems -/
+/-! ### Parser Invariants & Roundtrip Theorems -/
 
 /-- A digit character is never a valid first character of a Hack symbol. -/
 theorem digit_not_valid_first_symbol_char (c : Char) (h : isAsciiDigit c = true) :
@@ -180,5 +192,54 @@ theorem stripCommentChars_idempotent (cs : List Char) :
           have hstep2 : stripCommentChars (c :: x :: xs) = c :: stripCommentChars (x :: xs) := by
             cases c <;> simp_all [stripCommentChars]
           rw [hstep2, ← hrem, ih]
+
+/-- General specification of `splitOnce.go` when `sep` does not occur in `pre`. -/
+theorem splitOnceGo_append_sep (sep : Char) (acc pre post : List Char)
+    (h : ∀ x ∈ pre, x ≠ sep) :
+    splitOnce.go sep acc (pre ++ sep :: post) = some (acc.reverse ++ pre, post) := by
+  induction pre generalizing acc with
+  | nil => simp [splitOnce.go]
+  | cons x xs ih =>
+    have hx : (x == sep) = false := beq_eq_false_iff_ne.mpr (h x List.mem_cons_self)
+    simp only [List.cons_append, splitOnce.go, hx, Bool.false_eq_true, ↓reduceIte]
+    have ih' := ih (x :: acc) (fun y hy => h y (List.mem_cons_of_mem x hy))
+    simpa [List.append_assoc] using ih'
+
+/-- General specification of `splitOnce` when `sep` does not occur in `pre`. -/
+theorem splitOnce_append_sep (pre post : List Char) (sep : Char)
+    (h : ∀ x ∈ pre, x ≠ sep) :
+    splitOnce (pre ++ sep :: post) sep = some (pre, post) := by
+  unfold splitOnce
+  simpa using splitOnceGo_append_sep sep [] pre post h
+
+/-- Any label line `(lbl)extra` with non-empty trailing characters after `)` is rejected. -/
+theorem parseCleanCommand_lCmd_rejects_trailing (lbl : List Char) (c : Char) (extra : List Char)
+    (hno : ∀ x ∈ lbl, x ≠ ')') :
+    parseCleanCommand (String.ofList ('(' :: (lbl ++ ')' :: c :: extra))) = none := by
+  unfold parseCleanCommand
+  simp [splitOnce_append_sep lbl (c :: extra) ')' hno]
+
+/-- Roundtrip theorem for A-commands: formatting `@sym` and parsing recovers `.aCmd sym`. -/
+theorem parseCleanCommand_aCmd_roundtrip (sym : String)
+    (hne : sym.toList ≠ []) (hlen : sym.toList.length < 256) :
+    parseCleanCommand (Command.aCmd sym).toAsm = some (.aCmd sym) := by
+  have hlist : ("@" ++ sym).toList = '@' :: sym.toList := by simp [String.toList_append]
+  have hemp : sym.toList.isEmpty = false := List.isEmpty_eq_false_iff.mpr hne
+  have hge : decide (sym.toList.length ≥ 256) = false := decide_eq_false (Nat.not_le.mpr hlen)
+  unfold Command.toAsm parseCleanCommand
+  simp [hlist, hemp, hge]
+
+/-- Roundtrip theorem for L-commands: formatting `(sym)` and parsing recovers `.lCmd sym`. -/
+theorem parseCleanCommand_lCmd_roundtrip (sym : String)
+    (hne : sym.toList ≠ []) (hlen : sym.toList.length < 256)
+    (hno : ∀ x ∈ sym.toList, x ≠ ')') :
+    parseCleanCommand (Command.lCmd sym).toAsm = some (.lCmd sym) := by
+  have hlist : ("(" ++ sym ++ ")").toList = '(' :: (sym.toList ++ [')']) := by
+    simp [String.toList_append]
+  have hemp : sym.toList.isEmpty = false := List.isEmpty_eq_false_iff.mpr hne
+  have hge : decide (sym.toList.length ≥ 256) = false := decide_eq_false (Nat.not_le.mpr hlen)
+  unfold Command.toAsm parseCleanCommand
+  rw [hlist]
+  simp [splitOnce_append_sep sym.toList [] ')' hno, hemp, hge]
 
 end HackToolsFormal.Has

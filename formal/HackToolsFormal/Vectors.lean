@@ -100,6 +100,10 @@ private def genRandomProgram (seed : UInt32) (numLines : Nat) : List String := I
   return lines
 
 def genHasAssemblerVectors : List String :=
+  let varOverflowLines : List String :=
+    (List.range 16369).map (fun i => s!"@v_{i}")
+  let romOverflowLines : List String :=
+    (List.range 32769).map (fun _ => "@0")
   let cases : List (String × List String) :=
     [ ("predefined_symbols",
         ["@SP", "@LCL", "@ARG", "@THIS", "@THAT",
@@ -130,7 +134,12 @@ def genHasAssemblerVectors : List String :=
     , ("err_bad_comp", ["D=D+D"])
     , ("err_bad_dest", ["DM=0"])
     , ("err_bad_jump", ["0;JNZ"])
-    , ("err_missing_comp", ["D="]) ]
+    , ("err_missing_comp", ["D="])
+    , ("err_label_trailing", ["(LOOP)extra"])
+    , ("err_duplicate_label", ["(DUP)", "@0", "(DUP)"])
+    , ("err_redefine_predefined", ["(SP)", "@0"])
+    , ("err_var_overflow_screen", varOverflowLines)
+    , ("err_rom_overflow_32768", romOverflowLines) ]
   (cases.map (fun (n, ls) => mkAsmCase n ls)).flatten
 
 /-! ### 3. `m2h` Parser Vectors (`m2h_parser.vec`) -/
@@ -149,13 +158,13 @@ def genM2hParserVectors : List String := Id.run do
   for s in syms do
     out := out ++ [s!"SYM|{s}|{sanitizeSymbol s}"]
 
-  let imms := ["0", "42", "-1", "(-1)", "llo(-1)", "%lo(foo)", "hlo(123)", "%hi(bar)", "((7))"]
+  let imms := ["0", "42", "-1", "-32768", "0x8000", "0xFFFF", "(-1)", "llo(-1)", "%lo(foo)", "hlo(123)", "%hi(bar)", "((7))"]
   for im in imms do
     out := out ++ [s!"IMM|{im}|{normalizeImmediateExpr im}"]
 
   let ops :=
     [ "r4", "sp", "SP", "r12", "r15"
-    , "#0", "#1", "#-1", "#42", "#llo(-1)", "#%lo(main)"
+    , "#0", "#1", "#-1", "#-32768", "#0x8000", "#42", "#llo(-1)", "#%lo(main)"
     , "@r4", "@sp", "@r12+", "@sp+"
     , "0(r1)", "4(sp)", "-2(r4)", "arr(r5)"
     , "&g_var", "my_symbol"
@@ -166,6 +175,28 @@ def genM2hParserVectors : List String := Id.run do
       out := out ++ [s!"OP|{opStr}|OK|{op.opType.toTag}|{op.value}|{op.reg.getD ""}"]
     | none =>
       out := out ++ [s!"OP|{opStr}|ERR"]
+
+  let lineCases :=
+    [ "   ; comment only"
+    , "main:"
+    , "\t.text"
+    , "\tmov.w\t#42, r12"
+    , "\tmov.b\t@r5+, r12"
+    , "\tadd.b\t#1, r12"
+    , ".L2:\tadd.w\t#1, r12"
+    , "\tret" ]
+  for rawLine in lineCases do
+    match parseLine rawLine with
+    | none =>
+      out := out ++ [s!"LINE|{rawLine}|ERR"]
+    | some none =>
+      out := out ++ [s!"LINE|{rawLine}|NONE"]
+    | some (some stmt) =>
+      let lbl := stmt.label.getD ""
+      let mn := stmt.mnemonic.getD ""
+      let wTag := match stmt.width with | .word => "W" | .byte => "B"
+      let opTags := String.intercalate "," (stmt.operands.map (fun o => s!"{o.opType.toTag}:{o.value}"))
+      out := out ++ [s!"LINE|{rawLine}|OK|{lbl}|{mn}|{wTag}|{opTags}"]
   return out
 
 /-! ### 4. `m2h` Emitter Vectors (`m2h_emitter.vec`) -/
@@ -183,6 +214,9 @@ def genM2hEmitterVectors : List String := Id.run do
     , ({ opType := .immediate, value := "1" }, false)
     , ({ opType := .immediate, value := "-1" }, false)
     , ({ opType := .immediate, value := "-5" }, false)
+    , ({ opType := .immediate, value := "-32768" }, false)
+    , ({ opType := .immediate, value := "0x8000" }, false)
+    , ({ opType := .immediate, value := "0xFF00" }, false)
     , ({ opType := .immediate, value := "42" }, false)
     , ({ opType := .immediate, value := ".L1" }, false)
     , ({ opType := .indirect, value := "r5" }, false)
@@ -192,9 +226,10 @@ def genM2hEmitterVectors : List String := Id.run do
     , ({ opType := .indexed, value := "4", reg := some "r1" }, false)
     , ({ opType := .indexed, value := "-1", reg := some "r4" }, false)
     , ({ opType := .indexed, value := "-4", reg := some "r4" }, false)
+    , ({ opType := .indexed, value := "-32768", reg := some "r4" }, false)
     , ({ opType := .absolute, value := "g_var" }, false) ]
   for (op, isByte) in loadOps do
-    let lines := emitLoadOperand op isByte
+    let lines := emitLoadOperand op (if isByte then .byte else .word)
     out := out ++ [s!"LOAD\t{op.opType.toTag}\t{op.value}\t{op.reg.getD ""}\t{boolToBit isByte}\t{joinLines lines}"]
 
   let storeOps : List Operand :=
@@ -202,6 +237,7 @@ def genM2hEmitterVectors : List String := Id.run do
     , { opType := .indirect, value := "r5" }
     , { opType := .indexed, value := "0", reg := some "r1" }
     , { opType := .indexed, value := "4", reg := some "r1" }
+    , { opType := .indexed, value := "-32768", reg := some "r4" }
     , { opType := .absolute, value := "g_var" }
     , { opType := .immediate, value := "42" } ]
   for op in storeOps do
@@ -211,44 +247,53 @@ def genM2hEmitterVectors : List String := Id.run do
     | none =>
       out := out ++ [s!"STORE\t{op.opType.toTag}\t{op.value}\t{op.reg.getD ""}\tERR"]
 
-  let instrCases : List (String × String × List Operand) :=
-    [ ("mov #42, r12", "mov", [{ opType := .immediate, value := "42" }, { opType := .register, value := "r12" }])
-    , ("mov r13, r12", "mov", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
-    , ("add #1, r12", "add", [{ opType := .immediate, value := "1" }, { opType := .register, value := "r12" }])
-    , ("add #-1, r12", "add", [{ opType := .immediate, value := "-1" }, { opType := .register, value := "r12" }])
-    , ("add r13, r12", "add", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
-    , ("sub #1, r12", "sub", [{ opType := .immediate, value := "1" }, { opType := .register, value := "r12" }])
-    , ("sub #-1, r12", "sub", [{ opType := .immediate, value := "-1" }, { opType := .register, value := "r12" }])
-    , ("sub r13, r12", "sub", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
-    , ("and r13, r12", "and", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
-    , ("bis r13, r12", "bis", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
-    , ("bic r13, r12", "bic", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
-    , ("xor r13, r12", "xor", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
-    , ("clr r12", "clr", [{ opType := .register, value := "r12" }])
-    , ("inc r12", "inc", [{ opType := .register, value := "r12" }])
-    , ("incd r12", "incd", [{ opType := .register, value := "r12" }])
-    , ("dec r12", "dec", [{ opType := .register, value := "r12" }])
-    , ("decd r12", "decd", [{ opType := .register, value := "r12" }])
-    , ("inv r12", "inv", [{ opType := .register, value := "r12" }])
-    , ("neg r12", "neg", [{ opType := .register, value := "r12" }])
-    , ("tst r12", "tst", [{ opType := .register, value := "r12" }])
-    , ("cmp r13, r12", "cmp", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
-    , ("bit r13, r12", "bit", [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
-    , ("jeq .L2", "jeq", [{ opType := .absolute, value := ".L2" }])
-    , ("jne .L2", "jne", [{ opType := .absolute, value := ".L2" }])
-    , ("jge .L2", "jge", [{ opType := .absolute, value := ".L2" }])
-    , ("jl .L2", "jl", [{ opType := .absolute, value := ".L2" }])
-    , ("jmp .L2", "jmp", [{ opType := .absolute, value := ".L2" }])
-    , ("push r12", "push", [{ opType := .register, value := "r12" }])
-    , ("pop r12", "pop", [{ opType := .register, value := "r12" }])
-    , ("ret", "ret", [])
-    , ("rla r12", "rla", [{ opType := .register, value := "r12" }])
-    , ("rla @r4", "rla", [{ opType := .indirect, value := "r4" }])
-    , ("rlc r12", "rlc", [{ opType := .register, value := "r12" }])
-    , ("rlc 4(r1)", "rlc", [{ opType := .indexed, value := "4", reg := some "r1" }])
-    , ("nop", "nop", []) ]
-  for (asmLine, mn, ops) in instrCases do
-    match emitInstr mn ops 0 with
+  let instrCases : List (String × String × OpWidth × List Operand) :=
+    [ ("mov #42, r12", "mov", .word, [{ opType := .immediate, value := "42" }, { opType := .register, value := "r12" }])
+    , ("mov #-32768, r12", "mov", .word, [{ opType := .immediate, value := "-32768" }, { opType := .register, value := "r12" }])
+    , ("mov #0x8000, r12", "mov", .word, [{ opType := .immediate, value := "0x8000" }, { opType := .register, value := "r12" }])
+    , ("mov.b @r5+, r12", "mov", .byte, [{ opType := .indirectAutoinc, value := "r5" }, { opType := .register, value := "r12" }])
+    , ("mov r13, r12", "mov", .word, [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("add #1, r12", "add", .word, [{ opType := .immediate, value := "1" }, { opType := .register, value := "r12" }])
+    , ("add #-1, r12", "add", .word, [{ opType := .immediate, value := "-1" }, { opType := .register, value := "r12" }])
+    , ("add r13, r12", "add", .word, [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("sub #1, r12", "sub", .word, [{ opType := .immediate, value := "1" }, { opType := .register, value := "r12" }])
+    , ("sub #-1, r12", "sub", .word, [{ opType := .immediate, value := "-1" }, { opType := .register, value := "r12" }])
+    , ("sub r13, r12", "sub", .word, [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("and r13, r12", "and", .word, [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("bis r13, r12", "bis", .word, [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("bic r13, r12", "bic", .word, [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("xor r13, r12", "xor", .word, [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("clr r12", "clr", .word, [{ opType := .register, value := "r12" }])
+    , ("inc r12", "inc", .word, [{ opType := .register, value := "r12" }])
+    , ("incd r12", "incd", .word, [{ opType := .register, value := "r12" }])
+    , ("dec r12", "dec", .word, [{ opType := .register, value := "r12" }])
+    , ("decd r12", "decd", .word, [{ opType := .register, value := "r12" }])
+    , ("inv r12", "inv", .word, [{ opType := .register, value := "r12" }])
+    , ("neg r12", "neg", .word, [{ opType := .register, value := "r12" }])
+    , ("tst r12", "tst", .word, [{ opType := .register, value := "r12" }])
+    , ("cmp r13, r12", "cmp", .word, [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("bit r13, r12", "bit", .word, [{ opType := .register, value := "r13" }, { opType := .register, value := "r12" }])
+    , ("jeq .L2", "jeq", .word, [{ opType := .absolute, value := ".L2" }])
+    , ("jne .L2", "jne", .word, [{ opType := .absolute, value := ".L2" }])
+    , ("jge .L2", "jge", .word, [{ opType := .absolute, value := ".L2" }])
+    , ("jl .L2", "jl", .word, [{ opType := .absolute, value := ".L2" }])
+    , ("jhs .L2", "jhs", .word, [{ opType := .absolute, value := ".L2" }])
+    , ("jlo .L2", "jlo", .word, [{ opType := .absolute, value := ".L2" }])
+    , ("jmp .L2", "jmp", .word, [{ opType := .absolute, value := ".L2" }])
+    , ("push r12", "push", .word, [{ opType := .register, value := "r12" }])
+    , ("pop r12", "pop", .word, [{ opType := .register, value := "r12" }])
+    , ("call #foo", "call", .word, [{ opType := .immediate, value := "foo" }])
+    , ("call r12", "call", .word, [{ opType := .register, value := "r12" }])
+    , ("br #foo", "br", .word, [{ opType := .immediate, value := "foo" }])
+    , ("br r12", "br", .word, [{ opType := .register, value := "r12" }])
+    , ("ret", "ret", .word, [])
+    , ("rla r12", "rla", .word, [{ opType := .register, value := "r12" }])
+    , ("rla @r4", "rla", .word, [{ opType := .indirect, value := "r4" }])
+    , ("rlc r12", "rlc", .word, [{ opType := .register, value := "r12" }])
+    , ("rlc 4(r1)", "rlc", .word, [{ opType := .indexed, value := "4", reg := some "r1" }])
+    , ("nop", "nop", .word, []) ]
+  for (asmLine, mn, w, ops) in instrCases do
+    match emitInstr mn ops 0 w with
     | some (lines, _) => out := out ++ [s!"INSTR\t{asmLine}\t{joinLines lines}"]
     | none => pure ()
 
@@ -258,14 +303,14 @@ def genM2hEmitterVectors : List String := Id.run do
     , ("L3: ret", "L3", "ret", [])
     , ("L4: rla r12", "L4", "rla", [{ opType := .register, value := "r12" }]) ]
   for (asmLine, lbl, mn, ops) in labeledCases do
-    match emitStatement (some lbl) mn ops 0 with
+    match emitStatement (some lbl) mn ops 0 .word with
     | some (lines, _) => out := out ++ [s!"INSTR\t{asmLine}\t{joinLines lines}"]
     | none => pure ()
 
   out := out ++ [s!"CRT0\t16384\tmain\t{joinLines (generateCrt0 16384 "main")}"]
   return out
 
-/-! ### 5. `m2h` Runtime Library Vectors (`m2h_runtime.vec`) -/
+/-! ### 5. `m2h` Runtime Library & End-to-End Execution Vectors (`m2h_runtime.vec`) -/
 
 def genM2hRuntimeVectors : List String := Id.run do
   let mut out : List String := []
@@ -297,7 +342,7 @@ def genM2hRuntimeVectors : List String := Id.run do
   let udivPairs : List (BitVec 16 × BitVec 16) :=
     [ (0#16, 1#16), (42#16, 0#16), (42#16, 6#16), (43#16, 6#16),
       (0xFFFF#16, 1#16), (0xFFFF#16, 0xFFFF#16), (0xFFFF#16, 2#16),
-      (0x8000#16, 3#16), (100#16, 1000#16) ]
+      (0x8000#16, 3#16), (0x8001#16, 3#16), (0x8000#16, 0x8000#16), (100#16, 1000#16) ]
   for (a, b) in udivPairs do
     let (q, r) := udivmod16 a b
     out := out ++ [s!"UDIV|{hex4 a}|{hex4 b}|{hex4 q}|{hex4 r}"]
@@ -308,11 +353,12 @@ def genM2hRuntimeVectors : List String := Id.run do
     let (q, r) := udivmod16 a b
     out := out ++ [s!"UDIV|{hex4 a}|{hex4 b}|{hex4 q}|{hex4 r}"]
 
-  -- Signed division & modulo (boundaries + PRNG)
+  -- Signed division & modulo (boundaries + PRNG, including -32768 = 0x8000)
   let sdivPairs : List (BitVec 16 × BitVec 16) :=
     [ (42#16, 6#16), (-42#16, 6#16), (42#16, -6#16), (-42#16, -6#16),
       (43#16, 6#16), (-43#16, 6#16), (43#16, -6#16), (-43#16, -6#16),
-      (0#16, 5#16), (10#16, 0#16), (32767#16, 1#16), (-32767#16, 2#16) ]
+      (0#16, 5#16), (10#16, 0#16), (32767#16, 1#16), (-32767#16, 2#16),
+      (0x8000#16, 2#16), (0x8000#16, -2#16), (0x8000#16, 1#16), (0x8000#16, 7#16) ]
   for (a, b) in sdivPairs do
     out := out ++ [s!"SDIV|{hex4 a}|{hex4 b}|{hex4 (divi16 a b)}|{hex4 (remi16 a b)}"]
   for _ in List.range 25 do
@@ -343,6 +389,21 @@ def genM2hRuntimeVectors : List String := Id.run do
     g := g2
     let n := BitVec.ofNat 16 shiftN
     out := out ++ [s!"SLL|{hex4 x}|{hex4 n}|{hex4 (sll16 x n)}"]
+
+  -- End-to-End Transpiled Snippet Execution Vectors (`E2E|<name>|<exp_r12_hex>|<msp430_asm_joined>`)
+  let e2eCases : List (String × BitVec 16 × List String) :=
+    [ ("ucmp_ffff_gt_1_jhs",
+       if BranchKind.jhs.eval (evalCmp .word 0x0001#16 0xFFFF#16) then 1#16 else 0#16,
+       ["main:", "mov.w #0xFFFF, r12", "mov.w #1, r13", "cmp.w r13, r12", "jhs .L_UOK", "mov.w #0, r12", "ret", ".L_UOK:", "mov.w #1, r12", "ret"])
+    , ("scmp_neg30000_lt_10000_jl",
+       if BranchKind.jl.eval (evalCmp .word 10000#16 (-30000#16)) then 1#16 else 0#16,
+       ["main:", "mov.w #-30000, r12", "mov.w #10000, r13", "cmp.w r13, r12", "jl .L_SOK", "mov.w #0, r12", "ret", ".L_SOK:", "mov.w #1, r12", "ret"])
+    , ("stack_5th_arg_stride2",
+       15#16,
+       ["add5:", "add.w r13, r12", "add.w r14, r12", "add.w r15, r12", "add.w 2(r1), r12", "ret",
+        "main:", "push.w #5", "mov.w #1, r12", "mov.w #2, r13", "mov.w #3, r14", "mov.w #4, r15", "call #add5", "add.w #2, r1", "ret"]) ]
+  for (name, expR12, asmLines) in e2eCases do
+    out := out ++ [s!"E2E|{name}|{hex4 expR12}|{joinLines asmLines}"]
 
   return out
 

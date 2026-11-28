@@ -152,3 +152,57 @@ jobs:
 
       - name: "Strict warning build"
         run: make lint
+
+  formal:
+    name: "Lean 4 Formal Proofs & Differential Tests"
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Checkout code (with vendor/hack_cpu submodule)"
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: "Cache Lean 4 Toolchain and Build Artifacts"
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            formal/.lake/build
+            vendor/hack_cpu/formal/.lake/build
+          key: ${{ runner.os }}-lean4-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml', 'vendor/hack_cpu/formal/lean-toolchain') }}
+          restore-keys: |
+            ${{ runner.os }}-lean4-
+
+      - name: "Install Elan (Lean 4)"
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: "Install uv"
+        uses: astral-sh/setup-uv@v5
+
+      - name: "Set up Python & sync m2h dependencies"
+        run: |
+          uv python install 3.12
+          cd m2h && uv sync
+
+      - name: "Build has"
+        run: make has
+
+      - name: "Verify Lean 4 Formal Proofs & Build Vector Generator"
+        run: make formal-build
+
+      - name: "Generate Golden Test Vectors from Proven Lean 4 Models"
+        run: make formal-gen
+
+      - name: "Run Model-Implementation Differential Tests (has & m2h)"
+        run: make test-formal
+
+      - name: "Lint & Typecheck Formal Python Test"
+        run: |
+          cd m2h
+          uv run ruff check ../tests/formal/test_m2h_formal.py
+          uv run ruff format --check ../tests/formal/test_m2h_formal.py
+          uv run mypy ../tests/formal/test_m2h_formal.py

@@ -55,6 +55,7 @@ class Statement:
     operands: list[Operand] = field(default_factory=list)
     directive: Optional[str] = None
     directive_args: list[str] = field(default_factory=list)
+    is_byte: bool = False
 
 
 def normalize_register_name(name: str) -> str:
@@ -184,9 +185,12 @@ def parse_line(line: str, line_number: int = 0) -> Optional[Statement]:
     # Instruction: mnemonic [operands]
     parts = current.split(None, 1)
     mnemonic_raw = parts[0]
-    # Normalize mnemonic (strip .w or .b if present, case-insensitive)
+    # Normalize mnemonic (strip .w or .b if present, recording byte width)
     mnemonic_lower = mnemonic_raw.lower()
-    if mnemonic_lower.endswith(".w") or mnemonic_lower.endswith(".b"):
+    if mnemonic_lower.endswith(".b"):
+        stmt.mnemonic = mnemonic_lower[:-2]
+        stmt.is_byte = True
+    elif mnemonic_lower.endswith(".w"):
         stmt.mnemonic = mnemonic_lower[:-2]
     else:
         stmt.mnemonic = mnemonic_lower

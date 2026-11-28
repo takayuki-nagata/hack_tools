@@ -321,6 +321,64 @@ static void test_assembler_edge_cases(void) {
     fclose(fp);
     TEST_ASSERT(!assembler(bad_c_file, stdout, fmt));
     remove(bad_c_file);
+
+    // Phase 1 error: trailing characters after ')' in label declaration
+    fp = fopen(bad_label_file, "w");
+    TEST_ASSERT(fp != NULL);
+    fprintf(fp, "(LOOP)extra\n");
+    fclose(fp);
+    TEST_ASSERT(!assembler(bad_label_file, stdout, fmt));
+    remove(bad_label_file);
+
+    // Phase 1 error: duplicate label definition
+    fp = fopen(bad_label_file, "w");
+    TEST_ASSERT(fp != NULL);
+    fprintf(fp, "(DUP)\n@0\n(DUP)\n");
+    fclose(fp);
+    TEST_ASSERT(!assembler(bad_label_file, stdout, fmt));
+    remove(bad_label_file);
+
+    // Phase 1 error: predefined symbol redefinition
+    fp = fopen(bad_label_file, "w");
+    TEST_ASSERT(fp != NULL);
+    fprintf(fp, "(SP)\n@0\n");
+    fclose(fp);
+    TEST_ASSERT(!assembler(bad_label_file, stdout, fmt));
+    remove(bad_label_file);
+
+    // Phase 2 error: RAM variable allocation overflow into SCREEN (0x4000)
+    fp = fopen(bad_sym_file, "w");
+    TEST_ASSERT(fp != NULL);
+    for (int i = 0; i < 16369; i++) {
+        fprintf(fp, "@v_%d\n", i);
+    }
+    fclose(fp);
+    FILE *devnull = fopen("/dev/null", "wb");
+    TEST_ASSERT(devnull != NULL);
+    TEST_ASSERT(!assembler(bad_sym_file, devnull, fmt));
+    remove(bad_sym_file);
+
+    // Phase 1 error: ROM address exceeds 15-bit limit (32768 instructions)
+    fp = fopen(bad_label_file, "w");
+    TEST_ASSERT(fp != NULL);
+    for (int i = 0; i < 32769; i++) {
+        fprintf(fp, "@0\n");
+    }
+    fclose(fp);
+    TEST_ASSERT(!assembler(bad_label_file, devnull, fmt));
+    remove(bad_label_file);
+
+    // Phase 1 error: label at ROM address 32768
+    fp = fopen(bad_label_file, "w");
+    TEST_ASSERT(fp != NULL);
+    for (int i = 0; i < 32768; i++) {
+        fprintf(fp, "@0\n");
+    }
+    fprintf(fp, "(END_OOB)\n");
+    fclose(fp);
+    TEST_ASSERT(!assembler(bad_label_file, devnull, fmt));
+    remove(bad_label_file);
+    fclose(devnull);
 }
 
 int main(void) {

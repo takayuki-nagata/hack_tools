@@ -17,6 +17,7 @@ def generate_crt0(stack_start: int = 16384, entry_point: str = "main") -> list[s
         "D=A",
         "@SP",
         "M=M-1",
+        "M=M-1",
         "A=M",
         "M=D",
         f"@{entry_point}",

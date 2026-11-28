@@ -13,7 +13,9 @@
 #include <stdlib.h>
 
 #define VAR_ADDR_START ((uint16_t)0x0010)
-#define PC_ADDR_START ((uint16_t)0x0000)
+#define VAR_ADDR_LIMIT ((uint16_t)0x4000)
+#define PC_ADDR_START 0u
+#define ROM_ADDR_LIMIT 32768u
 
 static bool is_numeric_value(const char *symbol) {
     if (!symbol || symbol[0] == '\0') {
@@ -53,7 +55,7 @@ static bool is_valid_symbol_name(const char *symbol) {
 }
 
 static bool phase1(const char *infile_name) {
-    uint16_t pc_addr = PC_ADDR_START;
+    uint32_t pc_addr = PC_ADDR_START;
 
     if (!parser_open(infile_name)) {
         return false;
@@ -67,6 +69,13 @@ static bool phase1(const char *infile_name) {
         switch (type) {
         case A_COMMAND:
         case C_COMMAND:
+            if (pc_addr >= ROM_ADDR_LIMIT) {
+                fprintf(stderr,
+                        "has: error (line %d): ROM address exceeds 15-bit limit (0..32767)\n",
+                        parser_get_line_number());
+                parser_close();
+                return false;
+            }
             pc_addr++;
             break;
         case L_COMMAND: {
@@ -77,7 +86,23 @@ static bool phase1(const char *infile_name) {
                 parser_close();
                 return false;
             }
-            if (!symbol_table_add_entry(symbol, pc_addr)) {
+            if (symbol_table_contains(symbol)) {
+                fprintf(stderr,
+                        "has: error (line %d): duplicate label or predefined symbol redefinition "
+                        "'%s'\n",
+                        parser_get_line_number(), symbol);
+                parser_close();
+                return false;
+            }
+            if (pc_addr >= ROM_ADDR_LIMIT) {
+                fprintf(stderr,
+                        "has: error (line %d): label '%s' ROM address exceeds 15-bit limit "
+                        "(0..32767)\n",
+                        parser_get_line_number(), symbol);
+                parser_close();
+                return false;
+            }
+            if (!symbol_table_add_entry(symbol, (uint16_t)pc_addr)) {
                 parser_close();
                 return false;
             }
@@ -129,6 +154,14 @@ static bool phase2(const char *infile_name, FILE *outfile, const output_formatte
             } else if (symbol_table_contains(symbol)) {
                 binary = symbol_table_get_address(symbol);
             } else if (is_valid_symbol_name(symbol)) {
+                if (var_addr >= VAR_ADDR_LIMIT) {
+                    fprintf(stderr,
+                            "has: error (line %d): variable '%s' exceeds RAM limit "
+                            "(0x4000 SCREEN)\n",
+                            parser_get_line_number(), symbol);
+                    parser_close();
+                    return false;
+                }
                 if (!symbol_table_add_entry(symbol, var_addr)) {
                     parser_close();
                     return false;

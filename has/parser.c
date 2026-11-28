@@ -166,6 +166,10 @@ const char *parser_symbol(void) {
             parser_error("unclosed label declaration, missing ')'");
             return NULL;
         }
+        if (rparen[1] != '\0') {
+            parser_error("trailing characters after ')' in label declaration");
+            return NULL;
+        }
         size_t len = (size_t)(rparen - (current_command + 1));
         if (len == 0) {
             parser_error("empty label declaration '()'");

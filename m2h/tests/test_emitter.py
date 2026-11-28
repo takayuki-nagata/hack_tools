@@ -63,6 +63,8 @@ def test_emit_operands() -> None:
         "D=M",
         "@R5",
         "M=M+1",
+        "@255",
+        "D=D&A",
     ]
 
     # Load/Store Indexed 0
@@ -175,6 +177,33 @@ def test_emit_instructions() -> None:
     assert s is not None
     assert emitter.emit_statement(s) == ["@0", "D=A", "@R12", "M=D"]
 
+    # Immediate boundary values (-32768 / 0x8000 / 0xFFFF) and byte (.b) masking
+    assert emitter.emit_load_operand(Operand(OperandType.IMMEDIATE, "-32768")) == [
+        "@32767",
+        "D=!A",
+    ]
+    assert emitter.emit_load_operand(Operand(OperandType.IMMEDIATE, "0x8000")) == [
+        "@32767",
+        "D=!A",
+    ]
+    assert emitter.emit_load_operand(Operand(OperandType.IMMEDIATE, "0xFFFF")) == ["D=-1"]
+    assert emitter.emit_load_operand(Operand(OperandType.IMMEDIATE, "0x1FF"), is_byte=True) == [
+        "@255",
+        "D=A",
+    ]
+
+    for byte_asm in ("mov.b @r5+, r12", "add.b #1, r12", "sub.b #1, r12", "bit.b #1, r12"):
+        sb = parse_line(byte_asm)
+        assert sb is not None
+        assert "@255" in emitter.emit_statement(sb)
+
+    # Error checks for jn / jhs / jlo
+    for jmp_mn in ("jn", "jhs", "jlo"):
+        sj = parse_line(jmp_mn)
+        assert sj is not None
+        with pytest.raises(ValueError, match=f"{jmp_mn} requires 1 target"):
+            emitter.emit_statement(sj)
+
     # Negative and constant immediates loading
     assert emitter.emit_load_operand(Operand(OperandType.IMMEDIATE, "0")) == ["@0", "D=A"]
     assert emitter.emit_load_operand(Operand(OperandType.IMMEDIATE, "1")) == ["@1", "D=A"]
@@ -252,16 +281,41 @@ def test_emit_instructions() -> None:
     # tst
     s = parse_line("tst r12")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@R12", "D=M"]
+    assert emitter.emit_statement(s) == [
+        "@R12",
+        "D=M",
+        "@__M2H_CMP_DST",
+        "M=D",
+        "@__M2H_CMP_DIFF",
+        "M=D",
+        "@__M2H_CMP_SRC",
+        "M=0",
+        "@__M2H_CMP_DIFF",
+        "D=M",
+    ]
 
     # cmp
     s = parse_line("cmp r13, r12")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@R13", "D=M", "@R12", "D=M-D"]
+    assert emitter.emit_statement(s) == [
+        "@R13",
+        "D=M",
+        "@__M2H_CMP_SRC",
+        "M=D",
+        "@R12",
+        "D=M",
+        "@__M2H_CMP_DST",
+        "M=D",
+        "@__M2H_CMP_SRC",
+        "D=D-M",
+        "@__M2H_CMP_DIFF",
+        "M=D",
+    ]
 
     s = parse_line("cmp r13, @r12")
     assert s is not None
-    assert "@__M2H_TMP_VAL" in emitter.emit_statement(s)
+    assert "@__M2H_CMP_SRC" in emitter.emit_statement(s)
+    assert "@__M2H_CMP_DIFF" in emitter.emit_statement(s)
 
     # Branches
     s = parse_line("jeq .L2")
@@ -282,19 +336,25 @@ def test_emit_instructions() -> None:
 
     s = parse_line("jge .L2")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@DOT_L2", "D;JGE"]
+    out_jge = emitter.emit_statement(s)
+    assert out_jge[-2:] == ["@DOT_L2", "D;JGE"]
+    assert "@__M2H_CMP_DIFF" in out_jge
 
     s = parse_line("jhs .L2")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@DOT_L2", "D;JGE"]
+    out_jhs = emitter.emit_statement(s)
+    assert out_jhs[-2:] == ["@DOT_L2", "D;JGE"]
+    assert "@__M2H_CMP_DIFF" in out_jhs
 
     s = parse_line("jc .L2")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@DOT_L2", "D;JGE"]
+    assert emitter.emit_statement(s)[-2:] == ["@DOT_L2", "D;JGE"]
 
     s = parse_line("jl .L2")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@DOT_L2", "D;JLT"]
+    out_jl = emitter.emit_statement(s)
+    assert out_jl[-2:] == ["@DOT_L2", "D;JLT"]
+    assert "@__M2H_CMP_DIFF" in out_jl
 
     s = parse_line("jn .L2")
     assert s is not None
@@ -302,24 +362,35 @@ def test_emit_instructions() -> None:
 
     s = parse_line("jlo .L2")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@DOT_L2", "D;JLT"]
+    out_jlo = emitter.emit_statement(s)
+    assert out_jlo[-2:] == ["@DOT_L2", "D;JLT"]
+    assert "@__M2H_CMP_DIFF" in out_jlo
 
     s = parse_line("jnc .L2")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@DOT_L2", "D;JLT"]
+    assert emitter.emit_statement(s)[-2:] == ["@DOT_L2", "D;JLT"]
 
     s = parse_line("jmp .L2")
     assert s is not None
     assert emitter.emit_statement(s) == ["@DOT_L2", "0;JMP"]
 
-    # push / pop
+    # push / pop (2-word stride)
     s = parse_line("push r12")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@R12", "D=M", "@SP", "M=M-1", "A=M", "M=D"]
+    assert emitter.emit_statement(s) == ["@R12", "D=M", "@SP", "M=M-1", "M=M-1", "A=M", "M=D"]
 
     s = parse_line("pop r12")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@SP", "A=M", "D=M", "@SP", "M=M+1", "@R12", "M=D"]
+    assert emitter.emit_statement(s) == [
+        "@SP",
+        "A=M",
+        "D=M",
+        "@SP",
+        "M=M+1",
+        "M=M+1",
+        "@R12",
+        "M=D",
+    ]
 
     # call / ret / nop
     s = parse_line("call #foo")
@@ -330,7 +401,16 @@ def test_emit_instructions() -> None:
 
     s = parse_line("ret")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@SP", "A=M", "D=M", "@SP", "M=M+1", "A=D", "0;JMP"]
+    assert emitter.emit_statement(s) == [
+        "@SP",
+        "A=M",
+        "D=M",
+        "@SP",
+        "M=M+1",
+        "M=M+1",
+        "A=D",
+        "0;JMP",
+    ]
 
     s = parse_line("nop")
     assert s is not None

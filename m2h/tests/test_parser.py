@@ -143,14 +143,16 @@ def test_parse_line_labels_and_directives() -> None:
 
 
 def test_parse_line_instructions() -> None:
-    # Suffix stripping (.w, .b)
+    # Suffix stripping (.w, .b) and byte width tracking
     stmt = parse_line("mov.w #1, r14")
     assert stmt is not None
     assert stmt.mnemonic == "mov"
+    assert stmt.is_byte is False
 
     stmt = parse_line("mov.b #1, r14")
     assert stmt is not None
     assert stmt.mnemonic == "mov"
+    assert stmt.is_byte is True
 
     # Indexed with comma in offset or complex expression
     stmt = parse_line("mov 4(r1), 2(r5)")

@@ -53,7 +53,7 @@ A zero-runtime-dependency transpiler written in Python (managed with `uv`) that 
 
 In `hack_tools`, **Lean 4 (`formal/HackToolsFormal`)** serves as a **canonical language-translation specification model (a mini-CompCert foundation)** that mathematically closes the entire semantics chain:
 
-$$\text{High-Level / MSP430 Code (\texttt{M2h})} \longrightarrow \text{Hack Assembly (\texttt{Has})} \longrightarrow \text{Machine Code} \longrightarrow \text{CPU Execution (\texttt{Hack/Vm} \& \texttt{Unified.Machine})}$$
+$$\text{High-Level / MSP430 Code (\texttt{M2h})} \longrightarrow \text{Hack Assembly (\texttt{Has})} \longrightarrow \text{Machine Code} \longrightarrow \text{CPU Execution (\texttt{Hack/Vm} / \texttt{Unified.Machine})}$$
 
 while binding the production C (`has/`) and Python (`m2h/`) implementations to the Lean 4 specification via deterministic golden-vector differential testing.
 

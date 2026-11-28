@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define HAS_VERSION "0.2.1"
+#define HAS_VERSION "0.2.2"
 
 typedef struct {
     const char *infile_name;

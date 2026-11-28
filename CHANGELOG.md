@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-11-29
+
+### Changed
+- **Mini-CompCert Lean 4 Formal Specification Refactoring** (`formal/HackToolsFormal/`):
+  - Updated `vendor/hack_cpu` submodule (`b47d4f4`) and unified `Hack/Vm.lean` directly with `HackCpuFormal.Hack.Machine`, proving relocatable code-slice lemmas (`RomLoadedAt`) and the cross-ISA bridge theorem (`vm_rom_runs_identically_on_unified`) for the dual-ISA Unified Hack+RV32I CPU.
+  - Strengthened `Has/{Parser,Code,Assembler}.lean` with algebraic mnemonic parsers, master ALU soundness (`parseComp_alu_sound`), type-safe 15-bit symbol tables (`SymTable := List (String × BitVec 15)`), duplicate/predefined-shadowing rejection, and 15-bit ROM/RAM bounds.
+  - Strengthened `M2h/{Parser,Runtime,Emitter}.lean` with 16-register `Reg` ADT, `OpWidth` (`.word`/`.byte`), 2-word stack ABI proofs, complete 16-bit unsigned/signed restoring division proofs, relocatable end-to-end semantics preservation theorems, and `crt0` Unified CPU boot verification (`crt0_first_word_triggers_hack_mode`) with zero `sorry` and zero `axiom`.
+  - Synchronized `README.md` and `m2h/docs/SPECIFICATION.md` with the canonical Lean 4 specification and trust boundary.
+- **`has` Symbol Table Hash Index** (`has/symbol_table.c`):
+  - Replaced linked-list linear scan with a 4096-bucket chained hash table for $O(1)$ symbol lookup on large programs.
+
+### Fixed
+- **`has` Strict Label Parsing** (`has/parser.c`):
+  - Rejected trailing characters after `')'` in `(LABEL)` declarations (e.g., `(LOOP)extra`).
+- **`has` Duplicate Labels, Predefined Shadowing & 15-Bit Bounds** (`has/assembler.c`):
+  - Rejected duplicate `(LABEL)` definitions and redefinitions of predefined symbols (e.g., `(SP)`).
+  - Enforced 15-bit ROM address limit (`pc < 32768`) in pass 1 and RAM variable allocation limit below `SCREEN` (`0x4000`) in pass 2.
+- **`m2h` Full 16-Bit Immediate & Offset Materialization** (`m2h/src/m2h/emitter.py`):
+  - Normalized integer immediates and indexed offsets in `[-32768, 65535]` modulo $2^{16}$ (`emitImm16`), emitting `@32767; D=!A` for `-32768` / `0x8000` and avoiding illegal `@32768..@65535` A-instructions.
+- **`m2h` Overflow-Safe Signed & Unsigned Comparisons** (`m2h/src/m2h/emitter.py`):
+  - Replaced naive `D = dst - src` conditional jumps with formally verified *Hacker's Delight* branchless bitwise formulas for `jl`/`jge` (signed) and `jlo`/`jnc`/`jhs`/`jc` (unsigned).
+- **`m2h` Uniform $\pm 2$ Stack ABI Stride & `.b` Byte Width Support** (`m2h/src/m2h/{parser,emitter,runtime,crt0}.py`):
+  - Standardized `SP` adjustments to $\pm 2$ words across `push`, `pop`, `call`, `ret`, `crt0`, and all `libm2h` routines to align with `msp430-gcc` stack frame offsets.
+  - Recorded `.b` byte operation width in `Statement.is_byte`, applying `+1` autoincrement on `@Rn+` and 8-bit zero-extension (`@255; D=D&A`).
+
 ## [0.2.1] - 2026-11-28
 
 ### Added

@@ -1,6 +1,6 @@
 [project]
 name = "m2h"
-version = "0.2.1"
+version = "0.2.2"
 description = "MSP430 to Hack assembly transpiler and Hack C compiler frontend"
 authors = [{ name = "Takayuki Nagata" }]
 readme = "README.md"

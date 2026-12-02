@@ -873,18 +873,24 @@ theorem runVm_relocatable_reg_op (fullRom : Rom) (basePc : Nat)
   simp [Nat.add_assoc]
 
 /-- **End-to-End Semantics Preservation for `mov r_src, r_dst` (`M2h.Emitter` $\to$ `Has` $\to$ `Hack.Vm` = `M2h.Runtime`)**:
-    For any registers `src, dst : Reg`, any ROM `fullRom`, and any relocatable offset `basePc`,
-    when the assembly output of `M2h.emitInstr "mov" [src.toOperand, dst.toOperand]` is assembled
-    by `Has` (`assembleEmittedBlock`) and loaded at `basePc`, executing 4 cycles on `Hack.Vm`
-    computes `BinAluOp.mov.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr)` into `RAM[dst]`,
+    For any registers `src, dst : Reg` (`src ≠ .r0`, `dst ≠ .r0`), any ROM `fullRom`,
+    and any relocatable offset `basePc`, when the assembly output of
+    `M2h.emitInstr "mov" [src.toOperand, dst.toOperand]` is assembled by `Has`
+    (`assembleEmittedBlock`) and loaded at `basePc`, executing 4 cycles on `Hack.Vm`
+    preserves `StateMatchesRam` with `m2hSt.writeReg dst (BinAluOp.mov.eval .word (m2hSt.readReg src) (m2hSt.readReg dst))`,
     preserves all other RAM addresses, and advances `PC` to `basePc + 4`. -/
 theorem emit_mov_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (basePc : Nat)
-    (st : VmState) (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc) :
+    (st : VmState) (m2hSt : State)
+    (hsrc : src ≠ .r0) (hdst : dst ≠ .r0)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hmatch : StateMatchesRam m2hSt st.ram) :
     ∃ lines code,
       emitInstr "mov" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some code ∧
       (RomLoadedAt fullRom basePc code →
         let st' := runVm fullRom 4 st
+        let res := BinAluOp.mov.eval .word (m2hSt.readReg src) (m2hSt.readReg dst)
+        StateMatchesRam (m2hSt.writeReg dst res) st'.ram ∧
         st'.ram dst.ramAddr = BinAluOp.mov.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
@@ -892,16 +898,30 @@ theorem emit_mov_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr false .x st hpc hload
-  simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hcore :
+      (runVm fullRom 4 st).ram dst.ramAddr =
+        BinAluOp.mov.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
+      (∀ a, a ≠ dst.ramAddr → (runVm fullRom 4 st).ram a = st.ram a) ∧
+      (runVm fullRom 4 st).cpu.pcReg = BitVec.ofNat 16 (basePc + 4) := by
+    simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hupd : (runVm fullRom 4 st).ram dst.ramAddr =
+      BinAluOp.mov.eval .word (m2hSt.readReg src) (m2hSt.readReg dst) := by
+    rw [hcore.1, hmatch.1 src hsrc, hmatch.1 dst hdst]
+  exact ⟨StateMatchesRam_writeReg m2hSt st.ram (runVm fullRom 4 st).ram dst _ hdst hmatch hupd hcore.2.1, hcore⟩
 
 /-- **End-to-End Semantics Preservation for `add r_src, r_dst` (`M2h.Emitter` $\to$ `Has` $\to$ `Hack.Vm` = `M2h.Runtime`)**: -/
 theorem emit_add_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (basePc : Nat)
-    (st : VmState) (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc) :
+    (st : VmState) (m2hSt : State)
+    (hsrc : src ≠ .r0) (hdst : dst ≠ .r0)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hmatch : StateMatchesRam m2hSt st.ram) :
     ∃ lines code,
       emitInstr "add" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some code ∧
       (RomLoadedAt fullRom basePc code →
         let st' := runVm fullRom 4 st
+        let res := BinAluOp.add.eval .word (m2hSt.readReg src) (m2hSt.readReg dst)
+        StateMatchesRam (m2hSt.writeReg dst res) st'.ram ∧
         st'.ram dst.ramAddr = BinAluOp.add.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
@@ -909,16 +929,30 @@ theorem emit_add_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr true .xPlusY st hpc hload
-  simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hcore :
+      (runVm fullRom 4 st).ram dst.ramAddr =
+        BinAluOp.add.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
+      (∀ a, a ≠ dst.ramAddr → (runVm fullRom 4 st).ram a = st.ram a) ∧
+      (runVm fullRom 4 st).cpu.pcReg = BitVec.ofNat 16 (basePc + 4) := by
+    simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hupd : (runVm fullRom 4 st).ram dst.ramAddr =
+      BinAluOp.add.eval .word (m2hSt.readReg src) (m2hSt.readReg dst) := by
+    rw [hcore.1, hmatch.1 src hsrc, hmatch.1 dst hdst]
+  exact ⟨StateMatchesRam_writeReg m2hSt st.ram (runVm fullRom 4 st).ram dst _ hdst hmatch hupd hcore.2.1, hcore⟩
 
 /-- **End-to-End Semantics Preservation for `sub r_src, r_dst` (`M2h.Emitter` $\to$ `Has` $\to$ `Hack.Vm` = `M2h.Runtime`)**: -/
 theorem emit_sub_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (basePc : Nat)
-    (st : VmState) (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc) :
+    (st : VmState) (m2hSt : State)
+    (hsrc : src ≠ .r0) (hdst : dst ≠ .r0)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hmatch : StateMatchesRam m2hSt st.ram) :
     ∃ lines code,
       emitInstr "sub" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some code ∧
       (RomLoadedAt fullRom basePc code →
         let st' := runVm fullRom 4 st
+        let res := BinAluOp.sub.eval .word (m2hSt.readReg src) (m2hSt.readReg dst)
+        StateMatchesRam (m2hSt.writeReg dst res) st'.ram ∧
         st'.ram dst.ramAddr = BinAluOp.sub.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
@@ -926,16 +960,30 @@ theorem emit_sub_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr true .yMinusX st hpc hload
-  simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hcore :
+      (runVm fullRom 4 st).ram dst.ramAddr =
+        BinAluOp.sub.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
+      (∀ a, a ≠ dst.ramAddr → (runVm fullRom 4 st).ram a = st.ram a) ∧
+      (runVm fullRom 4 st).cpu.pcReg = BitVec.ofNat 16 (basePc + 4) := by
+    simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hupd : (runVm fullRom 4 st).ram dst.ramAddr =
+      BinAluOp.sub.eval .word (m2hSt.readReg src) (m2hSt.readReg dst) := by
+    rw [hcore.1, hmatch.1 src hsrc, hmatch.1 dst hdst]
+  exact ⟨StateMatchesRam_writeReg m2hSt st.ram (runVm fullRom 4 st).ram dst _ hdst hmatch hupd hcore.2.1, hcore⟩
 
 /-- **End-to-End Semantics Preservation for `and r_src, r_dst` (`M2h.Emitter` $\to$ `Has` $\to$ `Hack.Vm` = `M2h.Runtime`)**: -/
 theorem emit_and_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (basePc : Nat)
-    (st : VmState) (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc) :
+    (st : VmState) (m2hSt : State)
+    (hsrc : src ≠ .r0) (hdst : dst ≠ .r0)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hmatch : StateMatchesRam m2hSt st.ram) :
     ∃ lines code,
       emitInstr "and" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some code ∧
       (RomLoadedAt fullRom basePc code →
         let st' := runVm fullRom 4 st
+        let res := BinAluOp.and_.eval .word (m2hSt.readReg src) (m2hSt.readReg dst)
+        StateMatchesRam (m2hSt.writeReg dst res) st'.ram ∧
         st'.ram dst.ramAddr = BinAluOp.and_.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
@@ -943,16 +991,30 @@ theorem emit_and_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr true .xAndY st hpc hload
-  simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hcore :
+      (runVm fullRom 4 st).ram dst.ramAddr =
+        BinAluOp.and_.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
+      (∀ a, a ≠ dst.ramAddr → (runVm fullRom 4 st).ram a = st.ram a) ∧
+      (runVm fullRom 4 st).cpu.pcReg = BitVec.ofNat 16 (basePc + 4) := by
+    simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hupd : (runVm fullRom 4 st).ram dst.ramAddr =
+      BinAluOp.and_.eval .word (m2hSt.readReg src) (m2hSt.readReg dst) := by
+    rw [hcore.1, hmatch.1 src hsrc, hmatch.1 dst hdst]
+  exact ⟨StateMatchesRam_writeReg m2hSt st.ram (runVm fullRom 4 st).ram dst _ hdst hmatch hupd hcore.2.1, hcore⟩
 
 /-- **End-to-End Semantics Preservation for `bis r_src, r_dst` (`M2h.Emitter` $\to$ `Has` $\to$ `Hack.Vm` = `M2h.Runtime`)**: -/
 theorem emit_bis_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (basePc : Nat)
-    (st : VmState) (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc) :
+    (st : VmState) (m2hSt : State)
+    (hsrc : src ≠ .r0) (hdst : dst ≠ .r0)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hmatch : StateMatchesRam m2hSt st.ram) :
     ∃ lines code,
       emitInstr "bis" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some code ∧
       (RomLoadedAt fullRom basePc code →
         let st' := runVm fullRom 4 st
+        let res := BinAluOp.bis.eval .word (m2hSt.readReg src) (m2hSt.readReg dst)
+        StateMatchesRam (m2hSt.writeReg dst res) st'.ram ∧
         st'.ram dst.ramAddr = BinAluOp.bis.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
@@ -960,16 +1022,29 @@ theorem emit_bis_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr true .xOrY st hpc hload
-  simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hcore :
+      (runVm fullRom 4 st).ram dst.ramAddr =
+        BinAluOp.bis.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
+      (∀ a, a ≠ dst.ramAddr → (runVm fullRom 4 st).ram a = st.ram a) ∧
+      (runVm fullRom 4 st).cpu.pcReg = BitVec.ofNat 16 (basePc + 4) := by
+    simpa [BinAluOp.eval, OpWidth.mask, Comp.eval] using hrun
+  have hupd : (runVm fullRom 4 st).ram dst.ramAddr =
+      BinAluOp.bis.eval .word (m2hSt.readReg src) (m2hSt.readReg dst) := by
+    rw [hcore.1, hmatch.1 src hsrc, hmatch.1 dst hdst]
+  exact ⟨StateMatchesRam_writeReg m2hSt st.ram (runVm fullRom 4 st).ram dst _ hdst hmatch hupd hcore.2.1, hcore⟩
 
 /-- **End-to-End Semantics Preservation for `rla r_dst` (`M2h.Emitter` $\to$ `Has` $\to$ `Hack.Vm` = `dst <<< 1`)**: -/
 theorem emit_rla_reg_preserves_semantics (dst : Reg) (fullRom : Rom) (basePc : Nat)
-    (st : VmState) (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc) :
+    (st : VmState) (m2hSt : State)
+    (hdst : dst ≠ .r0)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hmatch : StateMatchesRam m2hSt st.ram) :
     ∃ lines code,
       emitInstr "rla" [dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some code ∧
       (RomLoadedAt fullRom basePc code →
         let st' := runVm fullRom 4 st
+        StateMatchesRam (m2hSt.writeReg dst ((m2hSt.readReg dst) <<< 1)) st'.ram ∧
         st'.ram dst.ramAddr = (st.ram dst.ramAddr) <<< 1 ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
@@ -980,7 +1055,9 @@ theorem emit_rla_reg_preserves_semantics (dst : Reg) (fullRom : Rom) (basePc : N
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc dst.ramAddr dst.ramAddr true .xPlusY st hpc hload
   simp only [Comp.eval, ↓reduceIte, m2h_rla_equiv] at hrun
-  exact hrun
+  have hupd : (runVm fullRom 4 st).ram dst.ramAddr = (m2hSt.readReg dst) <<< 1 := by
+    rw [hrun.1, hmatch.1 dst hdst]
+  exact ⟨StateMatchesRam_writeReg m2hSt st.ram (runVm fullRom 4 st).ram dst _ hdst hmatch hupd hrun.2.1, hrun⟩
 
 /-- **End-to-End Stack `push` Semantics Preservation (`M2h.Emitter` $\to$ `Has` $\to$ `Hack.Vm` = `execPush`)**:
     Assembling `emitInstr "push" [src.toOperand]` via `Has` produces 7 Hack instructions

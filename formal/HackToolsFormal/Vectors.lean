@@ -47,6 +47,11 @@ def genHasCodeVectors : Except String (List String) := do
           out := out ++ [s!"COMPOSE\t{hex2 d.toNat}\t{hex2 c.toNat}\t{hex2 j.toNat}\t{hex4 w}"]
         | _, _, _ =>
           throw s!"genHasCodeVectors: unexpected none for ({dStr}, {cStr}, {jStr})"
+  out := out ++
+    [ s!"COUNT\tDEST\t{(allValidDests ++ invalidDests).length}"
+    , s!"COUNT\tCOMP\t{(allValidComps ++ invalidComps).length}"
+    , s!"COUNT\tJUMP\t{(allValidJumps ++ invalidJumps).length}"
+    , s!"COUNT\tCOMPOSE\t{allValidDests.length * allValidComps.length * allValidJumps.length}" ]
   return out
 
 /-! ### 2. `has` 2-Pass Assembler & Formatter Vectors (`has_assembler.vec`) -/
@@ -141,7 +146,7 @@ def genHasAssemblerVectors : List String :=
     , ("err_redefine_predefined", ["(SP)", "@0"])
     , ("err_var_overflow_screen", varOverflowLines)
     , ("err_rom_overflow_32768", romOverflowLines) ]
-  (cases.map (fun (n, ls) => mkAsmCase n ls)).flatten
+  (cases.map (fun (n, ls) => mkAsmCase n ls)).flatten ++ [s!"COUNT|CASE|{cases.length}"]
 
 /-! ### 3. `m2h` Parser Vectors (`m2h_parser.vec`) -/
 

@@ -38,6 +38,14 @@ static int run_code_vectors(const char *vec_path) {
 
     char line[LINE_BUF_SZ];
     int checked = 0;
+    int dest_cnt = 0;
+    int comp_cnt = 0;
+    int jump_cnt = 0;
+    int compose_cnt = 0;
+    int exp_dest = -1;
+    int exp_comp = -1;
+    int exp_jump = -1;
+    int exp_compose = -1;
     int line_no = 0;
 
     while (fgets(line, sizeof(line), fp)) {
@@ -71,10 +79,13 @@ static int run_code_vectors(const char *vec_path) {
 
             if (strcmp(kind, "DEST") == 0) {
                 got = code_dest(mn);
+                dest_cnt++;
             } else if (strcmp(kind, "COMP") == 0) {
                 got = code_comp(mn);
+                comp_cnt++;
             } else {
                 got = code_jump(mn);
+                jump_cnt++;
             }
 
             if (got != exp) {
@@ -110,13 +121,46 @@ static int run_code_vectors(const char *vec_path) {
                 fclose(fp);
                 return 1;
             }
+            compose_cnt++;
             checked++;
+        } else if (strcmp(kind, "COUNT") == 0) {
+            char *p2 = strchr(rest, '\t');
+            if (!p2) {
+                fprintf(stderr, "ERROR: malformed COUNT line %d\n", line_no);
+                fclose(fp);
+                return 1;
+            }
+            *p2 = '\0';
+            int n = (int)strtol(p2 + 1, NULL, 10);
+            if (strcmp(rest, "DEST") == 0) {
+                exp_dest = n;
+            } else if (strcmp(rest, "COMP") == 0) {
+                exp_comp = n;
+            } else if (strcmp(rest, "JUMP") == 0) {
+                exp_jump = n;
+            } else if (strcmp(rest, "COMPOSE") == 0) {
+                exp_compose = n;
+            } else {
+                fprintf(stderr, "ERROR: unknown COUNT target '%s' on line %d\n", rest, line_no);
+                fclose(fp);
+                return 1;
+            }
+        } else {
+            fprintf(stderr, "ERROR: unknown record kind '%s' on line %d in %s\n", kind, line_no,
+                    vec_path);
+            fclose(fp);
+            return 1;
         }
     }
 
     fclose(fp);
-    if (checked == 0) {
-        fprintf(stderr, "ERROR: no vectors checked in %s\n", vec_path);
+    if (exp_dest <= 0 || dest_cnt != exp_dest || exp_comp <= 0 || comp_cnt != exp_comp ||
+        exp_jump <= 0 || jump_cnt != exp_jump || exp_compose <= 0 || compose_cnt != exp_compose) {
+        fprintf(stderr,
+                "ERROR: vector count mismatch in %s (DEST %d/%d, COMP %d/%d, JUMP %d/%d, COMPOSE "
+                "%d/%d)\n",
+                vec_path, dest_cnt, exp_dest, comp_cnt, exp_comp, jump_cnt, exp_jump, compose_cnt,
+                exp_compose);
         return 1;
     }
     printf("[has_diff_test] %s: PASSED (%d vectors)\n", vec_path, checked);
@@ -299,10 +343,14 @@ static int run_assembler_vectors(const char *vec_path) {
     FILE *asm_fp = NULL;
     size_t word_count = 0;
     int cases_checked = 0;
+    int exp_cases = -1;
 
     while (fgets(line, sizeof(line), fp)) {
         strip_newline(line);
-        if (strncmp(line, "CASE|", 5) == 0) {
+        if (line[0] == '\0') {
+            continue;
+        }
+        if (!in_case && strncmp(line, "CASE|", 5) == 0) {
             char *p = strchr(line + 5, '|');
             if (!p) {
                 fprintf(stderr, "ERROR: malformed CASE line\n");
@@ -353,15 +401,27 @@ static int run_assembler_vectors(const char *vec_path) {
             }
             remove(tmp_asm);
             cases_checked++;
+        } else if (!in_case && strncmp(line, "COUNT|CASE|", 11) == 0) {
+            exp_cases = (int)strtol(line + 11, NULL, 10);
+        } else {
+            fprintf(stderr, "ERROR: unexpected line in %s: %s\n", vec_path, line);
+            if (asm_fp) {
+                fclose(asm_fp);
+                remove(tmp_asm);
+            }
+            fclose(fp);
+            return 1;
         }
     }
 
     if (asm_fp) {
         fclose(asm_fp);
+        remove(tmp_asm);
     }
     fclose(fp);
-    if (cases_checked == 0) {
-        fprintf(stderr, "ERROR: no assembler cases checked in %s\n", vec_path);
+    if (in_case || exp_cases <= 0 || cases_checked != exp_cases) {
+        fprintf(stderr, "ERROR: assembler case count mismatch in %s (%d/%d, in_case=%d)\n",
+                vec_path, cases_checked, exp_cases, in_case ? 1 : 0);
         return 1;
     }
     printf("[has_diff_test] %s: PASSED (%d programs x 3 formats)\n", vec_path, cases_checked);

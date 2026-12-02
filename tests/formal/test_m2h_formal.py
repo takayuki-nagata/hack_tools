@@ -69,7 +69,11 @@ def test_m2h_parser_formal_vectors() -> None:
             assert got_norm == exp_norm, f"normalize_register_name({raw!r})"
             assert got_is_reg == (exp_is_reg == "1"), f"is_register({raw!r})"
             if got_is_reg:
-                assert reg_to_hack_symbol(got_norm) == exp_hsym
+                if exp_hsym == "ERR":
+                    with pytest.raises(ValueError):
+                        reg_to_hack_symbol(got_norm)
+                else:
+                    assert reg_to_hack_symbol(got_norm) == exp_hsym
             checked += 1
         elif kind == "SYM":
             _, raw, exp_san = parts

@@ -151,7 +151,7 @@ def genM2hParserVectors : List String := Id.run do
   for r in regs do
     let norm := normalizeRegisterName r
     let isR := isRegister r
-    let hsym := if isR then regToHackSymbol norm else "-"
+    let hsym := if isR then (if norm == "r0" then "ERR" else regToHackSymbol norm) else "-"
     out := out ++ [s!"REG|{r}|{norm}|{boolToBit isR}|{hsym}"]
 
   let syms := ["", ".L2", ".LC0", "main", "__mspabi_mpyi", "_foo_bar"]

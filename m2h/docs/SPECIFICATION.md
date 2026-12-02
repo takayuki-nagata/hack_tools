@@ -78,7 +78,7 @@ The transpiled program utilizes Hack's 15-bit data memory (`RAM[0..32767]`) as f
 ### Register Mapping Table (`M2h.Reg`)
 | MSP430 Register | Aliases | Role | Hack Symbol / RAM Location | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `r0` | `pc` | Program Counter | `R0` (`RAM[0]` / Hardware `PC`) | Control flow handled via labels and Hack jumps (`@label; 0;JMP`) |
+| `r0` | `pc` | Program Counter | Hardware `PC` (unsupported as data operand) | Control flow handled via labels and Hack jumps (`@label; 0;JMP`). Referencing `r0`/`pc` as a data operand is rejected with `ValueError` because `RAM[0]` is reserved for `SP` (`r1`). |
 | `r1` | `sp` | Stack Pointer | `SP` (`RAM[0]`) | Holds current top-of-stack address; stepped by **$\pm 2$** on `push`/`pop`/`call`/`ret` |
 | `r2` | `sr` | Status Register | `R2` (`RAM[2]`) / `__M2H_CMP_*` | Condition state captured by `cmp`/`tst`/`bit` into `D` and `__M2H_CMP_*` |
 | `r3` | `cg` | Constant Generator | `R3` (`RAM[3]`) / `@N` | Emitted as immediate constants |

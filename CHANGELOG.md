@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Stricter MSP430 Flag & Carry Validation in `m2h` (Safety-Hardening / Breaking for Invalid Flag Idioms)** (`m2h/src/m2h/emitter.py`, `formal/HackToolsFormal/M2h/Emitter.lean`, `m2h/docs/SPECIFICATION.md`):
   - Explicitly reject unmodeled carry/status-register instructions (`rlc`, `setc`, `clrn`, `setn`, `clrz`, `setz`, `dint`, `eint`) and standalone `clrc` / standalone `rrc` (accepting only the `msp430-gcc` `clrc; rrc` logical-right-shift idiom).
   - Track comparison/D-register state across statement sequences in `emit_program` / `emitStatements` and reject conditional jumps not preceded by a valid `cmp`/`tst`/`bit` (e.g., `dec; jnz`, `sub; jeq`, `add; jc`, `cmp; jl; jeq`, or jumps immediately after a label), preventing silent miscompilation on code that previously relied on stale `D` or unmodeled status flags.
+  - Explicitly reject `r0` (`pc`) as a data operand in `reg_to_hack_symbol` (`ValueError`) and document the restriction in `SPECIFICATION.md` / `Parser.lean`, preventing silent aliasing with `SP` (`RAM[0]`).
 - **Updated `vendor/hack_cpu` Submodule (`53acbf1`)** (`vendor/hack_cpu`, `formal/HackToolsFormal/Hack/Vm.lean`, `.github/workflows/ci.yml`):
   - Updated `vendor/hack_cpu` from `b47d4f4` to `53acbf1`, re-exporting `RomFits15Bit` and `fetchRom_eq_pin_when_in_15bit` in `Hack/Vm.lean`.
   - Added `vendor/hack_cpu/formal/lakefile.toml` to the Lean 4 CI cache key.

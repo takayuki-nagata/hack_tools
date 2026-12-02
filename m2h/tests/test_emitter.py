@@ -18,8 +18,10 @@ def test_sanitize_symbol() -> None:
 
 
 def test_reg_to_hack_symbol() -> None:
-    assert reg_to_hack_symbol("r0") == "R0"
-    assert reg_to_hack_symbol("pc") == "R0"
+    with pytest.raises(ValueError, match="r0"):
+        reg_to_hack_symbol("r0")
+    with pytest.raises(ValueError, match="r0"):
+        reg_to_hack_symbol("pc")
     assert reg_to_hack_symbol("r1") == "SP"
     assert reg_to_hack_symbol("sp") == "SP"
     assert reg_to_hack_symbol("r2") == "R2"
@@ -28,6 +30,15 @@ def test_reg_to_hack_symbol() -> None:
     assert reg_to_hack_symbol("cg") == "R3"
     assert reg_to_hack_symbol("r4") == "R4"
     assert reg_to_hack_symbol("r15") == "R15"
+
+
+def test_emit_rejects_r0_pc_data_operands() -> None:
+    emitter = HackEmitter(include_crt0=False)
+    for asm in ("mov r0, r4", "mov r4, pc", "add r0, r4", "mov 0(r0), r4"):
+        stmt = parse_line(asm)
+        assert stmt is not None
+        with pytest.raises(ValueError, match="r0"):
+            emitter.emit_statement(stmt)
 
 
 def test_emit_operands() -> None:

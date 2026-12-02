@@ -57,10 +57,16 @@ def sanitize_symbol(name: str) -> str:
 
 
 def reg_to_hack_symbol(reg_name: str) -> str:
-    """Map normalized MSP430 register name (r0..r15) to Hack predefined symbol."""
+    """Map normalized MSP430 register name (r1..r15) to Hack predefined symbol.
+
+    r0 (pc) is rejected because Hack RAM[0] is reserved for SP (r1) and control
+    flow is handled via labels/jumps rather than PC data-operand manipulation.
+    """
     reg = reg_name.lower()
     if reg in ("r0", "pc"):
-        return "R0"
+        raise ValueError(
+            "Register r0 (pc) is not supported as a data operand (aliases Hack RAM[0]/SP)"
+        )
     if reg in ("r1", "sp"):
         return "SP"
     if reg in ("r2", "sr"):

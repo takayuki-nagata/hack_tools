@@ -27,7 +27,10 @@ def Reg.hackSym : Reg → String
   | .r12 => "R12" | .r13 => "R13" | .r14 => "R14" | .r15 => "R15"
 
 /-- 15-bit Data RAM address backing each virtual MSP430 register in Hack RAM
-    (`r1` maps to `SP = RAM[0]`, `r2..r15` map to `R2..R15 = RAM[2..15]`). -/
+    (`r1` maps to `SP = RAM[0]`, `r2..r15` map to `R2..R15 = RAM[2..15]`).
+    `r0` (`pc`) is not supported as a general data operand (`m2h` rejects `r0`/`pc` in
+    `reg_to_hack_symbol` to avoid aliasing `RAM[0] = SP`); its `0#15` entry here is a
+    placeholder excluded by `r ≠ .r0` in `StateMatchesRam` and all semantics-preservation theorems. -/
 def Reg.ramAddr : Reg → BitVec 15
   | .r0  => 0#15  | .r1  => 0#15  | .r2  => 2#15  | .r3  => 3#15
   | .r4  => 4#15  | .r5  => 5#15  | .r6  => 6#15  | .r7  => 7#15

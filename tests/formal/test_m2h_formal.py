@@ -170,9 +170,23 @@ def test_m2h_emitter_formal_vectors() -> None:
             else:
                 exp_joined = parts[4]
                 got_prog = prog_emitter.emit_program(stmts).splitlines()
-                # Strip auto-linked runtime library suffix when comparing emitted statement lines
+                # Split strictly at the runtime library boundary so the entire emitted body
+                # is compared for exact equality (not just a prefix slice).
+                rt_idx = next(
+                    (
+                        i
+                        for i, ln in enumerate(got_prog)
+                        if ln.startswith("// === Runtime Library:")
+                    ),
+                    len(got_prog),
+                )
+                got_body = (
+                    got_prog[: rt_idx - 1]
+                    if (rt_idx > 0 and got_prog[rt_idx - 1] == "")
+                    else got_prog[:rt_idx]
+                )
                 exp_lines = exp_joined.split("\\n")
-                assert got_prog[: len(exp_lines)] == exp_lines, f"PROG {name}"
+                assert got_body == exp_lines, f"PROG {name}: got {got_body}, expected {exp_lines}"
             checked += 1
         elif kind == "CRT0":
             _, stack_start, entry, exp_joined = parts

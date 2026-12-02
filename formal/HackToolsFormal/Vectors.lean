@@ -313,20 +313,39 @@ def genM2hEmitterVectors : List String := Id.run do
     | none => out := out ++ [s!"INSTR_ERR\t{asmLine}"]
     | some _ => pure ()
 
+  let parseProgramLines (ls : List String) : Option (List Stmt) :=
+    ls.foldlM (fun acc l =>
+      match parseLine l with
+      | none => none
+      | some none => some acc
+      | some (some s) => some (acc ++ [s])) []
   let progCases : List (String × List String) :=
     [ ("clrc_rrc_ok", ["clrc", "rrc.w r12"])
+    , ("clrc_labeled_rrc_ok", ["L0: clrc", "rrc.w r12"])
+    , ("clrc_directive_rrc_ok", ["clrc", ".balign 2", "rrc.w r12"])
     , ("rrc_standalone_err", ["rrc.w r12"])
     , ("clrc_standalone_err", ["clrc", "mov.w r12, r13"])
     , ("clrc_trailing_err", ["clrc"])
+    , ("clrc_label_inline_rrc_err", ["clrc", ".L0: rrc.w r12"])
+    , ("clrc_label_line_rrc_err", ["clrc", ".L0:", "rrc.w r12"])
     , ("bit_jeq_ok", ["bit.w #1, r12", "jeq .L1"])
     , ("bit_jc_err", ["bit.w #1, r12", "jc .L1"])
+    , ("tst_jge_ok", ["tst.w r12", "jge .L1"])
+    , ("tst_jl_jge_ok", ["tst.w r12", "jl .L1", "jge .L2"])
+    , ("cmp_jl_jge_ok", ["cmp.w r13, r12", "jl .L1", "jge .L2"])
+    , ("cmp_jeq_jl_ok", ["cmp.w r13, r12", "jeq .L1", "jl .L2"])
+    , ("cmp_directive_jeq_ok", [".text", "cmp.w r13, r12", ".balign 2", "jeq .L1"])
+    , ("cmp_label_jeq_err", ["cmp.w r13, r12", ".L0:", "jeq .L1"])
     , ("cmp_jl_jeq_err", ["cmp.w r13, r12", "jl .L1", "jeq .L2"])
-    , ("add_jc_err", ["add.w r13, r12", "jc .L1"]) ]
+    , ("add_jc_err", ["add.w r13, r12", "jc .L1"])
+    , ("dec_jnz_err", ["dec.w r12", "jnz .L1"]) ]
   for (name, srcLines) in progCases do
-    let parsed := srcLines.filterMap (fun l => match parseLine l with | some (some s) => some s | _ => none)
-    match emitStatements parsed 0 with
-    | some lines => out := out ++ [s!"PROG\t{name}\tOK\t{joinLines srcLines}\t{joinLines lines}"]
+    match parseProgramLines srcLines with
     | none => out := out ++ [s!"PROG\t{name}\tERR\t{joinLines srcLines}"]
+    | some parsed =>
+      match emitStatements parsed 0 with
+      | some lines => out := out ++ [s!"PROG\t{name}\tOK\t{joinLines srcLines}\t{joinLines lines}"]
+      | none => out := out ++ [s!"PROG\t{name}\tERR\t{joinLines srcLines}"]
 
   let labeledCases : List (String × String × String × List Operand) :=
     [ ("L1: jmp L2", "L1", "jmp", [{ opType := .absolute, value := "L2" }])

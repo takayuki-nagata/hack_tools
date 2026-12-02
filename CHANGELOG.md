@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Computed E2E `stack_5th_arg_stride2` oracle from `M2h.Runtime`, aligned Python VM out-of-bounds ROM reads with `fetchRom` (`0`), asserted canonical `__HALT` termination, added zero-vector checks in `has_diff_test.c`, and expanded `PROG` differential vectors with exact emitted-body comparison.
 - **Formal Theorem Names in `README.md`**:
   - Synchronized documented theorem names with `formal/HackToolsFormal/`.
+- **`hcc -S -o <out>` / `hcc -S -s` Side-Effect `.asm` Output** (`m2h/src/m2h/driver.py`):
+  - Write intermediate Hack assembly to `temp_dir` unless `-k` (`keep_temps`) is specified, preventing `hcc -S -o <out>` and `hcc -S -s` from creating or overwriting `<base>.asm` next to the input `.c` file.
 
 ## [0.2.2] - 2026-11-29
 

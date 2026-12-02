@@ -135,11 +135,7 @@ class CompilerDriver:
 
         try:
             s_file = f"{base_name}.s" if keep_temps else os.path.join(temp_dir, "temp.s")
-            asm_file = (
-                f"{base_name}.asm"
-                if (keep_temps or stop_at_asm)
-                else os.path.join(temp_dir, "temp.asm")
-            )
+            asm_file = f"{base_name}.asm" if keep_temps else os.path.join(temp_dir, "temp.asm")
 
             # 1. Run msp430-gcc to produce MSP430 assembly (.s)
             gcc_cmd = [

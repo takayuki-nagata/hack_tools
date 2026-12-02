@@ -234,3 +234,48 @@ def test_hcc_cli() -> None:
     with pytest.raises(SystemExit) as exc:
         hcc_main(["-v"])
     assert exc.value.code == 0
+
+
+def test_stop_at_asm_no_stray_source_asm(capsys: pytest.CaptureFixture[str]) -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        src_dir = os.path.join(tmpdir, "src")
+        out_dir = os.path.join(tmpdir, "out")
+        os.makedirs(src_dir)
+        os.makedirs(out_dir)
+
+        input_c = os.path.join(src_dir, "foo.c")
+        stray_asm = os.path.join(src_dir, "foo.asm")
+        custom_asm = os.path.join(out_dir, "custom.asm")
+        with open(input_c, "w", encoding="utf-8") as f:
+            f.write("int main(void) { return 0; }\n")
+
+        def fake_transpile(
+            input_path: str, output_path: str | None, to_stdout: bool, include_crt0: bool
+        ) -> int:
+            if output_path:
+                with open(output_path, "w", encoding="utf-8") as f:
+                    f.write("@0\nD=A\n")
+            return 0
+
+        driver = CompilerDriver(cc="msp430-gcc", has="has")
+        with (
+            patch("shutil.which", return_value="/usr/bin/fake"),
+            patch("m2h.driver.run_command", return_value=0),
+            patch("m2h.driver.transpile_file", side_effect=fake_transpile),
+        ):
+            # -S -o <custom>: writes only custom_asm, not foo.asm next to foo.c
+            ret = driver.compile_c_to_hack(input_c, output_path=custom_asm, stop_at_asm=True)
+            assert ret == 0
+            assert os.path.isfile(custom_asm)
+            assert not os.path.exists(stray_asm)
+
+            # -S -s: writes to stdout only, not foo.asm next to foo.c
+            ret = driver.compile_c_to_hack(input_c, stop_at_asm=True, stdout_mode=True)
+            assert ret == 0
+            assert "@0\nD=A\n" in capsys.readouterr().out
+            assert not os.path.exists(stray_asm)
+
+            # -S -k (keep_temps=True, output_path=None): writes foo.asm directly without copy
+            ret = driver.compile_c_to_hack(input_c, stop_at_asm=True, keep_temps=True)
+            assert ret == 0
+            assert os.path.isfile(stray_asm)

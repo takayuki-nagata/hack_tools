@@ -144,11 +144,10 @@ uninstall:
 
 # --- Lean 4 Formal Verification & Model-Implementation Differential Tests ---
 formal-audit:
+	cd formal && lake build
 	cd formal && lake env lean -DwarningAsError=true Audit.lean
 
-formal-build:
-	cd formal && lake build
-	$(MAKE) formal-audit
+formal-build: formal-audit
 
 formal-gen: formal-build
 	./formal/.lake/build/bin/gen-vectors build_formal all

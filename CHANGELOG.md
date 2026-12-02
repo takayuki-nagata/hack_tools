@@ -8,16 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Stricter MSP430 Flag & Carry Validation in `m2h` (Safety-Hardening / Breaking for Invalid Flag Idioms)** (`m2h/src/m2h/emitter.py`, `formal/HackToolsFormal/M2h/Emitter.lean`, `m2h/docs/SPECIFICATION.md`):
+  - Explicitly reject unmodeled carry/status-register instructions (`rlc`, `setc`, `clrn`, `setn`, `clrz`, `setz`, `dint`, `eint`) and standalone `clrc` / standalone `rrc` (accepting only the `msp430-gcc` `clrc; rrc` logical-right-shift idiom).
+  - Track comparison/D-register state across statement sequences in `emit_program` / `emitStatements` and reject conditional jumps not preceded by a valid `cmp`/`tst`/`bit` (e.g., `dec; jnz`, `sub; jeq`, `add; jc`, `cmp; jl; jeq`, or jumps immediately after a label), preventing silent miscompilation on code that previously relied on stale `D` or unmodeled status flags.
 - **Updated `vendor/hack_cpu` Submodule (`53acbf1`)** (`vendor/hack_cpu`, `formal/HackToolsFormal/Hack/Vm.lean`, `.github/workflows/ci.yml`):
   - Updated `vendor/hack_cpu` from `b47d4f4` to `53acbf1`, re-exporting `RomFits15Bit` and `fetchRom_eq_pin_when_in_15bit` in `Hack/Vm.lean`.
   - Added `vendor/hack_cpu/formal/lakefile.toml` to the Lean 4 CI cache key.
-- **Strict Lean 4 Formal Verification Audit** (`formal/lakefile.toml`, `formal/HackToolsFormal/Audit.lean`):
-  - Enabled `-DwarningAsError=true` across `HackToolsFormal`.
-  - Added compile-time `HackToolsFormal.Audit` verifying zero `sorryAx`, zero disallowed axioms (with runtime evaluation of `bv_decide` verification expressions and untrusted dependency checks), zero unimported modules, and 100% Lean identifier consistency in `README.md`.
+- **Strict Uncached Lean 4 Formal Verification Audit & Strengthened Proofs** (`formal/Audit.lean`, `formal/lakefile.toml`, `formal/HackToolsFormal/`, `Makefile`, `.github/workflows/ci.yml`, `README.md`):
+  - Enabled `-DwarningAsError=true` across `HackToolsFormal`, moved `Audit.lean` outside the library glob to `formal/Audit.lean`, and wired `make formal-audit` (`lake build` + uncached `lake env lean -DwarningAsError=true Audit.lean`) into `formal-build` and CI while extending untrusted-dependency checks to vendor `HackCpuFormal`.
+  - Strengthened `libm2h` division proofs to exact `BitVec` `udiv`/`umod` and C99 truncated `sdiv`/`srem` (`divu16_eq_udiv`, `remu16_eq_umod`, `divi16_eq_sdiv`, `remi16_eq_srem`, `divi16_intMin_negOne`).
+  - Added `Has` Pass 2 command-to-instruction soundness (`pass2_cmds_sound`) and variable distinctness/disjointness (`pass2_vars_distinct_and_disjoint`), `M2h` `crt0`-to-Unified boot bridge (`crt0_program_entry_is_hack`, `m2h_crt0_has_vm_unified_chain`), VM execution proofs for `emitImm16` and 14-instruction branchless comparisons (`runVm_emitImm16`, `runVm_emitSignedCmpEval`, `runVm_emitUnsignedCmpEval`), unified state correspondence (`StateMatchesRam`), and composed immediate `mov` semantics preservation (`runVm_seq_compose`, `emit_mov_imm_reg_preserves_semantics`).
+  - Aligned `README.md` claims and added an explicit Trusted Computing Base (TCB) & non-goals breakdown.
 
 ### Fixed
+- **`m2h` 8-Bit Arithmetic Right Shift (`rra.b`) Sign Extension** (`m2h/src/m2h/runtime.py`, `m2h/src/m2h/emitter.py`, `formal/HackToolsFormal/M2h/Runtime.lean`):
+  - Added dedicated on-demand runtime helper `__m2h_rra_b` (in its own `rra_b` link group, formally proved in `rra8_correct`) so `rra.b` preserves bit 7 (`0x0080 -> 0x00C0`) without inflating ROM size when unused.
+- **Formal Differential Test Harnesses** (`formal/HackToolsFormal/Vectors.lean`, `tests/formal/test_m2h_formal.py`, `tests/formal/has_diff_test.c`):
+  - Computed E2E `stack_5th_arg_stride2` oracle from `M2h.Runtime`, aligned Python VM out-of-bounds ROM reads with `fetchRom` (`0`), asserted canonical `__HALT` termination, added zero-vector checks in `has_diff_test.c`, and expanded `PROG` differential vectors with exact emitted-body comparison.
 - **Formal Theorem Names in `README.md`**:
-  - Synchronized documented theorem names with `formal/HackToolsFormal/` (`emit_*_preserves_semantics`, `cmp_{jl,jge,jlo,jhs}_formula_sound`, `crt0_entry_word_boots_unified_hack`, `m2h_has_vm_unified_chain`).
+  - Synchronized documented theorem names with `formal/HackToolsFormal/`.
 
 ## [0.2.2] - 2026-11-29
 

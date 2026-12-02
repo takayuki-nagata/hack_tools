@@ -20,7 +20,7 @@ private def hex4 (w : BitVec 16) : String :=
 
 /-! ### 1. `has` Code Encoder Vectors (`has_code.vec`) -/
 
-def genHasCodeVectors : List String := Id.run do
+def genHasCodeVectors : Except String (List String) := do
   let mut out : List String := []
   let invalidDests := ["DM", "DA", "MA", "MDA", "X", "INVALID", "a", "m"]
   for d in allValidDests ++ invalidDests do
@@ -45,7 +45,8 @@ def genHasCodeVectors : List String := Id.run do
         | some d, some c, some j =>
           let w := codeCompose d c j
           out := out ++ [s!"COMPOSE\t{hex2 d.toNat}\t{hex2 c.toNat}\t{hex2 j.toNat}\t{hex4 w}"]
-        | _, _, _ => pure ()
+        | _, _, _ =>
+          throw s!"genHasCodeVectors: unexpected none for ({dStr}, {cStr}, {jStr})"
   return out
 
 /-! ### 2. `has` 2-Pass Assembler & Formatter Vectors (`has_assembler.vec`) -/
@@ -204,7 +205,7 @@ def genM2hParserVectors : List String := Id.run do
 private def joinLines (ls : List String) : String :=
   String.intercalate "\\n" ls
 
-def genM2hEmitterVectors : List String := Id.run do
+def genM2hEmitterVectors : Except String (List String) := do
   let mut out : List String := []
 
   let loadOps : List (Operand × Bool) :=
@@ -302,7 +303,7 @@ def genM2hEmitterVectors : List String := Id.run do
   for (asmLine, mn, w, ops) in instrCases do
     match emitInstr mn ops 0 w with
     | some (lines, _) => out := out ++ [s!"INSTR\t{asmLine}\t{joinLines lines}"]
-    | none => pure ()
+    | none => throw s!"genM2hEmitterVectors: expected some for instrCase '{asmLine}'"
 
   let rejectedInstrCases : List (String × String × OpWidth × List Operand) :=
     [ ("rlc r12", "rlc", .word, [{ opType := .register, value := "r12" }])
@@ -321,7 +322,7 @@ def genM2hEmitterVectors : List String := Id.run do
   for (asmLine, mn, w, ops) in rejectedInstrCases do
     match emitInstr mn ops 0 w with
     | none => out := out ++ [s!"INSTR_ERR\t{asmLine}"]
-    | some _ => pure ()
+    | some _ => throw s!"genM2hEmitterVectors: expected none for rejectedInstrCase '{asmLine}'"
 
   let parseProgramLines (ls : List String) : Option (List Stmt) :=
     ls.foldlM (fun acc l =>
@@ -365,7 +366,7 @@ def genM2hEmitterVectors : List String := Id.run do
   for (asmLine, lbl, mn, ops) in labeledCases do
     match emitStatement (some lbl) mn ops 0 .word with
     | some (lines, _) => out := out ++ [s!"INSTR\t{asmLine}\t{joinLines lines}"]
-    | none => pure ()
+    | none => throw s!"genM2hEmitterVectors: expected some for labeledCase '{asmLine}'"
 
   out := out ++ [s!"CRT0\t16384\tmain\t{joinLines (generateCrt0 16384 "main")}"]
   return out

@@ -127,7 +127,7 @@ def test_m2h_parser_formal_vectors() -> None:
 def test_m2h_emitter_formal_vectors() -> None:
     lines = _read_vec_lines("m2h_emitter.vec")
     emitter = HackEmitter(include_crt0=False)
-    checked = 0
+    counts: dict[str, int] = {}
     for line in lines:
         parts = line.split("\t")
         kind = parts[0]
@@ -137,22 +137,24 @@ def test_m2h_emitter_formal_vectors() -> None:
             if status == "ERR":
                 with pytest.raises(ValueError):
                     emitter.emit_load_operand(op, is_byte=(is_byte_bit == "1"))
+                counts["LOAD_ERR"] = counts.get("LOAD_ERR", 0) + 1
             else:
                 exp_joined = parts[6]
                 got = emitter.emit_load_operand(op, is_byte=(is_byte_bit == "1"))
                 assert got == exp_joined.split("\\n"), f"LOAD {op}"
-            checked += 1
+                counts["LOAD_OK"] = counts.get("LOAD_OK", 0) + 1
         elif kind == "STORE":
             _, op_tag, val, reg, status = parts[:5]
             op = Operand(OP_TYPE_MAP[op_tag], val, reg if reg else None)
             if status == "ERR":
                 with pytest.raises(ValueError):
                     emitter.emit_store_operand(op)
+                counts["STORE_ERR"] = counts.get("STORE_ERR", 0) + 1
             else:
                 exp_joined = parts[5]
                 got = emitter.emit_store_operand(op)
                 assert got == exp_joined.split("\\n"), f"STORE {op}"
-            checked += 1
+                counts["STORE_OK"] = counts.get("STORE_OK", 0) + 1
         elif kind == "INSTR":
             _, asm_line, exp_joined = parts
             stmt = parse_line(asm_line)
@@ -160,7 +162,7 @@ def test_m2h_emitter_formal_vectors() -> None:
             emitter.call_counter = 0
             got = emitter.emit_statement(stmt)
             assert got == exp_joined.split("\\n"), f"INSTR {asm_line!r}"
-            checked += 1
+            counts["INSTR"] = counts.get("INSTR", 0) + 1
         elif kind == "INSTR_ERR":
             _, asm_line = parts
             stmt = parse_line(asm_line)
@@ -168,7 +170,7 @@ def test_m2h_emitter_formal_vectors() -> None:
             emitter.call_counter = 0
             with pytest.raises(ValueError):
                 emitter.emit_statement(stmt)
-            checked += 1
+            counts["INSTR_ERR"] = counts.get("INSTR_ERR", 0) + 1
         elif kind == "PROG":
             _, name, status, src_joined = parts[:4]
             stmts = parse_assembly("\n".join(src_joined.split("\\n")))
@@ -176,6 +178,7 @@ def test_m2h_emitter_formal_vectors() -> None:
             if status == "ERR":
                 with pytest.raises(ValueError):
                     prog_emitter.emit_program(stmts)
+                counts["PROG_ERR"] = counts.get("PROG_ERR", 0) + 1
             else:
                 exp_joined = parts[4]
                 got_prog = prog_emitter.emit_program(stmts).splitlines()
@@ -196,13 +199,23 @@ def test_m2h_emitter_formal_vectors() -> None:
                 )
                 exp_lines = exp_joined.split("\\n")
                 assert got_body == exp_lines, f"PROG {name}: got {got_body}, expected {exp_lines}"
-            checked += 1
+                counts["PROG_OK"] = counts.get("PROG_OK", 0) + 1
         elif kind == "CRT0":
             _, stack_start, entry, exp_joined = parts
             got = generate_crt0(int(stack_start), entry)
             assert got == exp_joined.split("\\n")
-            checked += 1
-    assert checked > 0
+            counts["CRT0"] = counts.get("CRT0", 0) + 1
+        else:
+            pytest.fail(f"Unknown m2h_emitter.vec record kind: {kind!r}")
+    assert counts["LOAD_OK"] == 20
+    assert counts["LOAD_ERR"] == 2
+    assert counts["STORE_OK"] == 6
+    assert counts["STORE_ERR"] == 3
+    assert counts["INSTR"] == 48
+    assert counts["INSTR_ERR"] == 13
+    assert counts["PROG_OK"] == 9
+    assert counts["PROG_ERR"] == 10
+    assert counts["CRT0"] == 1
 
 
 # ---------------------------------------------------------------------------

@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Updated `vendor/hack_cpu` Submodule (`53acbf1`)** (`vendor/hack_cpu`, `formal/HackToolsFormal/Hack/Vm.lean`, `.github/workflows/ci.yml`):
+  - Updated `vendor/hack_cpu` from `b47d4f4` to `53acbf1`, re-exporting `RomFits15Bit` and `fetchRom_eq_pin_when_in_15bit` in `Hack/Vm.lean`.
+  - Added `vendor/hack_cpu/formal/lakefile.toml` to the Lean 4 CI cache key.
+- **Strict Lean 4 Formal Verification Audit** (`formal/lakefile.toml`, `formal/HackToolsFormal/Audit.lean`):
+  - Enabled `-DwarningAsError=true` across `HackToolsFormal`.
+  - Added compile-time `HackToolsFormal.Audit` verifying zero `sorryAx`, zero disallowed axioms (with runtime evaluation of `bv_decide` verification expressions and untrusted dependency checks), zero unimported modules, and 100% Lean identifier consistency in `README.md`.
+
+### Fixed
+- **Formal Theorem Names in `README.md`**:
+  - Synchronized documented theorem names with `formal/HackToolsFormal/` (`emit_*_preserves_semantics`, `cmp_{jl,jge,jlo,jhs}_formula_sound`, `crt0_entry_word_boots_unified_hack`, `m2h_has_vm_unified_chain`).
+
 ## [0.2.2] - 2026-11-29
 
 ### Changed

@@ -926,22 +926,28 @@ theorem emit_rla_reg_preserves_semantics (dst : Reg) (fullRom : Rom) (basePc : N
 
 /-- **End-to-End Stack `push` Semantics Preservation (`M2h.Emitter` $\to$ `Has` $\to$ `Hack.Vm` = `execPush`)**:
     Assembling `emitInstr "push" [src.toOperand]` via `Has` produces 7 Hack instructions
-    `[@src, D=M, @SP, M=M-1, M=M-1, A=M, M=D]` which decrement `RAM[SP]` (`RAM[0]`) by `2`
-    and store `RAM[src]` at `RAM[(SP - 2)[14:0]]`, matching `M2h.Runtime.execPush`. -/
+    `[@src, D=M, @SP, M=M-1, M=M-1, A=M, M=D]` which decrement `RAM[SP]` (`RAM[0]`) by `2`,
+    store `RAM[src]` at `RAM[(SP - 2)[14:0]]`, preserve all other RAM addresses (frame condition),
+    and agree with `M2h.Runtime.execPush` for any matching `M2h.State`. -/
 theorem emit_push_reg_preserves_semantics (src : Reg) (fullRom : Rom) (basePc : Nat)
-    (st : VmState) (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
-    (hsrc : src ≠ .r0 ∧ src ≠ .r1)
+    (st : VmState) (m2hSt : State)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hsp_match : m2hSt.readReg .r1 = st.ram 0#15)
+    (hsrc_match : m2hSt.readReg src = st.ram src.ramAddr)
+    (hmem_match : ∀ a, a ≠ 0#15 → m2hSt.mem a = st.ram a)
     (hsp_ne0 : ((st.ram 0#15) - 2#16).truncate 15 ≠ 0#15) :
     ∃ lines code,
       emitInstr "push" [src.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some code ∧
       (RomLoadedAt fullRom basePc code →
         let st' := runVm fullRom 7 st
+        let m2hSt' := execPush m2hSt (m2hSt.readReg src)
         let newSp := st.ram 0#15 - 2#16
-        st'.ram 0#15 = newSp ∧
+        st'.ram 0#15 = m2hSt'.readReg .r1 ∧
         st'.ram (newSp.truncate 15) = st.ram src.ramAddr ∧
+        (∀ a, a ≠ 0#15 → st'.ram a = m2hSt'.mem a) ∧
+        (∀ a, a ≠ 0#15 → a ≠ newSp.truncate 15 → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 7)) := by
-  have _ := hsrc
   refine ⟨["@" ++ src.hackSym, "D=M", "@SP", "M=M-1", "M=M-1", "A=M", "M=D"],
           [ (Instr.a src.ramAddr).encode
           , (Instr.c true .y { d := true } .null).encode
@@ -1008,13 +1014,27 @@ theorem emit_push_reg_preserves_semantics (src : Reg) (fullRom : Rom) (basePc : 
       rw [hs5] at h
       simp only [Comp.eval, hj0, Bool.false_eq_true, ↓reduceIte] at h
       exact h
-    change s7.ram 0#15 = st.ram 0#15 - 2#16 ∧
+    change s7.ram 0#15 = (execPush m2hSt (m2hSt.readReg src)).readReg .r1 ∧
            s7.ram ((st.ram 0#15 - 2#16).truncate 15) = st.ram src.ramAddr ∧
+           (∀ a, a ≠ 0#15 → s7.ram a = (execPush m2hSt (m2hSt.readReg src)).mem a) ∧
+           (∀ a, a ≠ 0#15 → a ≠ (st.ram 0#15 - 2#16).truncate 15 → s7.ram a = st.ram a) ∧
            s7.cpu.pcReg = BitVec.ofNat 16 (basePc + 7)
     rw [hs6]
     dsimp only []
-    refine ⟨?_, updateRam_eq _ _ _, by simp [Nat.add_assoc]⟩
-    rw [updateRam_ne _ _ 0#15 _ (Ne.symm hsp_ne0), updateRam_eq]
+    refine ⟨?_, updateRam_eq _ _ _, ?_, ?_, by simp [Nat.add_assoc]⟩
+    · rw [updateRam_ne _ _ 0#15 _ (Ne.symm hsp_ne0), updateRam_eq]
+      simp only [execPush, State.readReg, State.writeReg, ↓reduceIte]
+      exact congrArg (· - 2#16) hsp_match.symm
+    · intro a ha0
+      simp only [execPush, State.writeReg, hsp_match, hsrc_match]
+      by_cases hasp : a = (st.ram 0#15 - 2#16).truncate 15
+      · subst hasp
+        rw [updateRam_eq, updateRam_eq]
+      · rw [updateRam_ne _ _ a _ hasp, updateRam_ne _ _ a _ ha0, updateRam_ne _ _ a _ ha0,
+            updateRam_ne _ _ a _ hasp]
+        exact (hmem_match a ha0).symm
+    · intro a ha0 hasp
+      rw [updateRam_ne _ _ a _ hasp, updateRam_ne _ _ a _ ha0, updateRam_ne _ _ a _ ha0]
 
 /-! ### 3. Whole-Toolchain End-to-End Bridge: `M2h` $\to$ `Has` $\to$ `Hack.Vm` $\to$ `Unified.Machine` -/
 

@@ -178,7 +178,6 @@ theorem stepVm_at_c (rom : Rom) (st : VmState) (pc : Nat)
 /-- Executing the 2-instruction `(__HALT)` self-loop (`@haltAddr; 0;JMP` at `haltAddr`)
     for 2 cycles returns to the exact same `pcReg` and preserves `dReg` and all of `RAM`. -/
 theorem runVm_halt_two_step_invariant (rom : Rom) (st : VmState) (haltAddr : BitVec 15)
-    (hbound : haltAddr.toNat + 2 ≤ 32768)
     (hpc : st.cpu.pcReg = BitVec.ofNat 16 haltAddr.toNat)
     (hf0 : fetchRom rom (BitVec.ofNat 16 haltAddr.toNat) = (Instr.a haltAddr).encode)
     (hf1 : fetchRom rom (BitVec.ofNat 16 (haltAddr.toNat + 1)) =
@@ -187,7 +186,6 @@ theorem runVm_halt_two_step_invariant (rom : Rom) (st : VmState) (haltAddr : Bit
     st2.cpu.pcReg = BitVec.ofNat 16 haltAddr.toNat ∧
     st2.cpu.dReg = st.cpu.dReg ∧
     st2.ram = st.ram := by
-  have _ := hbound
   have hs1 := stepVm_at_a rom st haltAddr.toNat haltAddr hpc hf0
   have hs2 := stepVm_at_c rom (stepVm rom st) (haltAddr.toNat + 1) false .zero {} .jmp
     (by simp [hs1]) hf1

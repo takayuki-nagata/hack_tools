@@ -384,131 +384,140 @@ def evalCompBits (cb : BitVec 7) (d a m : BitVec 16) : BitVec 16 :=
   let y := if cb.getLsbD 6 then m else a
   (alu d y (AluCtrl.ofBitVec (cb.extractLsb' 0 6))).out
 
-/-- Master Semantic Soundness Theorem for `parseComp`:
-    For any mnemonic string `s` with `parseComp s = some (useM, op)`, the 7-bit encoded
-    control word `packCompBits useM op` evaluated on the gate-level 16-bit `Hack.alu`
-    produces `op.eval d (if useM then m else a)` for all $2^{48}$ triples `(d, a, m)`. -/
-theorem parseComp_alu_sound (s : String) (useM : Bool) (op : Comp)
-    (h : parseComp s = some (useM, op)) (d a m : BitVec 16) :
+/-- Bit-level ALU soundness for any algebraic `(useM, op)` packed into 7 bits (`packCompBits`). -/
+theorem packCompBits_alu_sound (useM : Bool) (op : Comp) (d a m : BitVec 16) :
     evalCompBits (packCompBits useM op) d a m = op.eval d (if useM then m else a) := by
-  have _ := h
   have hbit6 : (packCompBits useM op).getLsbD 6 = useM := by
     cases useM <;> (simp only [packCompBits]; bv_decide)
   have hlow6 : (packCompBits useM op).extractLsb' 0 6 = op.toBits := by
     cases useM <;> (simp only [packCompBits]; bv_decide)
   simp only [evalCompBits, hbit6, hlow6, AluCtrl.ofBitVec, alu_comp_correct]
 
+/-- Master Semantic Soundness Theorem for `parseComp` / `codeComp`:
+    For any mnemonic string `s` with `parseComp s = some (useM, op)` and `codeComp s = some cb`,
+    evaluating `cb` on the gate-level 16-bit `Hack.alu` computes `op.eval d (if useM then m else a)`
+    for all $2^{48}$ triples `(d, a, m)`.
+    (Note: the human-readable meaning of each mnemonic string in `parseComp` is part of the spec TCB.) -/
+theorem parseComp_alu_sound (s : String) (useM : Bool) (op : Comp) (cb : BitVec 7)
+    (hp : parseComp s = some (useM, op)) (hc : codeComp s = some cb) (d a m : BitVec 16) :
+    evalCompBits cb d a m = op.eval d (if useM then m else a) := by
+  unfold codeComp at hc
+  rw [hp] at hc
+  injection hc with hcb
+  rw [← hcb]
+  exact packCompBits_alu_sound useM op d a m
+
 theorem codeComp_sound_zero (d a m : BitVec 16) :
-    ∀ cb, codeComp "0" = some cb → evalCompBits cb d a m = 0#16 := by
-  intro cb h; cases h; exact parseComp_alu_sound "0" false .zero rfl d a m
+    ∀ cb, codeComp "0" = some cb → evalCompBits cb d a m = 0#16 :=
+  fun cb h => parseComp_alu_sound "0" false .zero cb rfl h d a m
 
 theorem codeComp_sound_one (d a m : BitVec 16) :
-    ∀ cb, codeComp "1" = some cb → evalCompBits cb d a m = 1#16 := by
-  intro cb h; cases h; exact parseComp_alu_sound "1" false .one rfl d a m
+    ∀ cb, codeComp "1" = some cb → evalCompBits cb d a m = 1#16 :=
+  fun cb h => parseComp_alu_sound "1" false .one cb rfl h d a m
 
 theorem codeComp_sound_neg_one (d a m : BitVec 16) :
-    ∀ cb, codeComp "-1" = some cb → evalCompBits cb d a m = -1#16 := by
-  intro cb h; cases h; exact parseComp_alu_sound "-1" false .negOne rfl d a m
+    ∀ cb, codeComp "-1" = some cb → evalCompBits cb d a m = -1#16 :=
+  fun cb h => parseComp_alu_sound "-1" false .negOne cb rfl h d a m
 
 theorem codeComp_sound_D (d a m : BitVec 16) :
-    ∀ cb, codeComp "D" = some cb → evalCompBits cb d a m = d := by
-  intro cb h; cases h; exact parseComp_alu_sound "D" false .x rfl d a m
+    ∀ cb, codeComp "D" = some cb → evalCompBits cb d a m = d :=
+  fun cb h => parseComp_alu_sound "D" false .x cb rfl h d a m
 
 theorem codeComp_sound_A (d a m : BitVec 16) :
-    ∀ cb, codeComp "A" = some cb → evalCompBits cb d a m = a := by
-  intro cb h; cases h; exact parseComp_alu_sound "A" false .y rfl d a m
+    ∀ cb, codeComp "A" = some cb → evalCompBits cb d a m = a :=
+  fun cb h => parseComp_alu_sound "A" false .y cb rfl h d a m
 
 theorem codeComp_sound_M (d a m : BitVec 16) :
-    ∀ cb, codeComp "M" = some cb → evalCompBits cb d a m = m := by
-  intro cb h; cases h; exact parseComp_alu_sound "M" true .y rfl d a m
+    ∀ cb, codeComp "M" = some cb → evalCompBits cb d a m = m :=
+  fun cb h => parseComp_alu_sound "M" true .y cb rfl h d a m
 
 theorem codeComp_sound_not_D (d a m : BitVec 16) :
-    ∀ cb, codeComp "!D" = some cb → evalCompBits cb d a m = ~~~d := by
-  intro cb h; cases h; exact parseComp_alu_sound "!D" false .notX rfl d a m
+    ∀ cb, codeComp "!D" = some cb → evalCompBits cb d a m = ~~~d :=
+  fun cb h => parseComp_alu_sound "!D" false .notX cb rfl h d a m
 
 theorem codeComp_sound_not_A (d a m : BitVec 16) :
-    ∀ cb, codeComp "!A" = some cb → evalCompBits cb d a m = ~~~a := by
-  intro cb h; cases h; exact parseComp_alu_sound "!A" false .notY rfl d a m
+    ∀ cb, codeComp "!A" = some cb → evalCompBits cb d a m = ~~~a :=
+  fun cb h => parseComp_alu_sound "!A" false .notY cb rfl h d a m
 
 theorem codeComp_sound_not_M (d a m : BitVec 16) :
-    ∀ cb, codeComp "!M" = some cb → evalCompBits cb d a m = ~~~m := by
-  intro cb h; cases h; exact parseComp_alu_sound "!M" true .notY rfl d a m
+    ∀ cb, codeComp "!M" = some cb → evalCompBits cb d a m = ~~~m :=
+  fun cb h => parseComp_alu_sound "!M" true .notY cb rfl h d a m
 
 theorem codeComp_sound_neg_D (d a m : BitVec 16) :
-    ∀ cb, codeComp "-D" = some cb → evalCompBits cb d a m = -d := by
-  intro cb h; cases h; exact parseComp_alu_sound "-D" false .negX rfl d a m
+    ∀ cb, codeComp "-D" = some cb → evalCompBits cb d a m = -d :=
+  fun cb h => parseComp_alu_sound "-D" false .negX cb rfl h d a m
 
 theorem codeComp_sound_neg_A (d a m : BitVec 16) :
-    ∀ cb, codeComp "-A" = some cb → evalCompBits cb d a m = -a := by
-  intro cb h; cases h; exact parseComp_alu_sound "-A" false .negY rfl d a m
+    ∀ cb, codeComp "-A" = some cb → evalCompBits cb d a m = -a :=
+  fun cb h => parseComp_alu_sound "-A" false .negY cb rfl h d a m
 
 theorem codeComp_sound_neg_M (d a m : BitVec 16) :
-    ∀ cb, codeComp "-M" = some cb → evalCompBits cb d a m = -m := by
-  intro cb h; cases h; exact parseComp_alu_sound "-M" true .negY rfl d a m
+    ∀ cb, codeComp "-M" = some cb → evalCompBits cb d a m = -m :=
+  fun cb h => parseComp_alu_sound "-M" true .negY cb rfl h d a m
 
 theorem codeComp_sound_D_plus_1 (d a m : BitVec 16) :
-    ∀ cb, codeComp "D+1" = some cb → evalCompBits cb d a m = d + 1#16 := by
-  intro cb h; cases h; exact parseComp_alu_sound "D+1" false .xPlusOne rfl d a m
+    ∀ cb, codeComp "D+1" = some cb → evalCompBits cb d a m = d + 1#16 :=
+  fun cb h => parseComp_alu_sound "D+1" false .xPlusOne cb rfl h d a m
 
 theorem codeComp_sound_A_plus_1 (d a m : BitVec 16) :
-    ∀ cb, codeComp "A+1" = some cb → evalCompBits cb d a m = a + 1#16 := by
-  intro cb h; cases h; exact parseComp_alu_sound "A+1" false .yPlusOne rfl d a m
+    ∀ cb, codeComp "A+1" = some cb → evalCompBits cb d a m = a + 1#16 :=
+  fun cb h => parseComp_alu_sound "A+1" false .yPlusOne cb rfl h d a m
 
 theorem codeComp_sound_M_plus_1 (d a m : BitVec 16) :
-    ∀ cb, codeComp "M+1" = some cb → evalCompBits cb d a m = m + 1#16 := by
-  intro cb h; cases h; exact parseComp_alu_sound "M+1" true .yPlusOne rfl d a m
+    ∀ cb, codeComp "M+1" = some cb → evalCompBits cb d a m = m + 1#16 :=
+  fun cb h => parseComp_alu_sound "M+1" true .yPlusOne cb rfl h d a m
 
 theorem codeComp_sound_D_minus_1 (d a m : BitVec 16) :
-    ∀ cb, codeComp "D-1" = some cb → evalCompBits cb d a m = d - 1#16 := by
-  intro cb h; cases h; exact parseComp_alu_sound "D-1" false .xMinusOne rfl d a m
+    ∀ cb, codeComp "D-1" = some cb → evalCompBits cb d a m = d - 1#16 :=
+  fun cb h => parseComp_alu_sound "D-1" false .xMinusOne cb rfl h d a m
 
 theorem codeComp_sound_A_minus_1 (d a m : BitVec 16) :
-    ∀ cb, codeComp "A-1" = some cb → evalCompBits cb d a m = a - 1#16 := by
-  intro cb h; cases h; exact parseComp_alu_sound "A-1" false .yMinusOne rfl d a m
+    ∀ cb, codeComp "A-1" = some cb → evalCompBits cb d a m = a - 1#16 :=
+  fun cb h => parseComp_alu_sound "A-1" false .yMinusOne cb rfl h d a m
 
 theorem codeComp_sound_M_minus_1 (d a m : BitVec 16) :
-    ∀ cb, codeComp "M-1" = some cb → evalCompBits cb d a m = m - 1#16 := by
-  intro cb h; cases h; exact parseComp_alu_sound "M-1" true .yMinusOne rfl d a m
+    ∀ cb, codeComp "M-1" = some cb → evalCompBits cb d a m = m - 1#16 :=
+  fun cb h => parseComp_alu_sound "M-1" true .yMinusOne cb rfl h d a m
 
 theorem codeComp_sound_D_plus_A (d a m : BitVec 16) :
-    ∀ cb, codeComp "D+A" = some cb → evalCompBits cb d a m = d + a := by
-  intro cb h; cases h; exact parseComp_alu_sound "D+A" false .xPlusY rfl d a m
+    ∀ cb, codeComp "D+A" = some cb → evalCompBits cb d a m = d + a :=
+  fun cb h => parseComp_alu_sound "D+A" false .xPlusY cb rfl h d a m
 
 theorem codeComp_sound_D_plus_M (d a m : BitVec 16) :
-    ∀ cb, codeComp "D+M" = some cb → evalCompBits cb d a m = d + m := by
-  intro cb h; cases h; exact parseComp_alu_sound "D+M" true .xPlusY rfl d a m
+    ∀ cb, codeComp "D+M" = some cb → evalCompBits cb d a m = d + m :=
+  fun cb h => parseComp_alu_sound "D+M" true .xPlusY cb rfl h d a m
 
 theorem codeComp_sound_D_minus_A (d a m : BitVec 16) :
-    ∀ cb, codeComp "D-A" = some cb → evalCompBits cb d a m = d - a := by
-  intro cb h; cases h; exact parseComp_alu_sound "D-A" false .xMinusY rfl d a m
+    ∀ cb, codeComp "D-A" = some cb → evalCompBits cb d a m = d - a :=
+  fun cb h => parseComp_alu_sound "D-A" false .xMinusY cb rfl h d a m
 
 theorem codeComp_sound_D_minus_M (d a m : BitVec 16) :
-    ∀ cb, codeComp "D-M" = some cb → evalCompBits cb d a m = d - m := by
-  intro cb h; cases h; exact parseComp_alu_sound "D-M" true .xMinusY rfl d a m
+    ∀ cb, codeComp "D-M" = some cb → evalCompBits cb d a m = d - m :=
+  fun cb h => parseComp_alu_sound "D-M" true .xMinusY cb rfl h d a m
 
 theorem codeComp_sound_A_minus_D (d a m : BitVec 16) :
-    ∀ cb, codeComp "A-D" = some cb → evalCompBits cb d a m = a - d := by
-  intro cb h; cases h; exact parseComp_alu_sound "A-D" false .yMinusX rfl d a m
+    ∀ cb, codeComp "A-D" = some cb → evalCompBits cb d a m = a - d :=
+  fun cb h => parseComp_alu_sound "A-D" false .yMinusX cb rfl h d a m
 
 theorem codeComp_sound_M_minus_D (d a m : BitVec 16) :
-    ∀ cb, codeComp "M-D" = some cb → evalCompBits cb d a m = m - d := by
-  intro cb h; cases h; exact parseComp_alu_sound "M-D" true .yMinusX rfl d a m
+    ∀ cb, codeComp "M-D" = some cb → evalCompBits cb d a m = m - d :=
+  fun cb h => parseComp_alu_sound "M-D" true .yMinusX cb rfl h d a m
 
 theorem codeComp_sound_D_and_A (d a m : BitVec 16) :
-    ∀ cb, codeComp "D&A" = some cb → evalCompBits cb d a m = d &&& a := by
-  intro cb h; cases h; exact parseComp_alu_sound "D&A" false .xAndY rfl d a m
+    ∀ cb, codeComp "D&A" = some cb → evalCompBits cb d a m = d &&& a :=
+  fun cb h => parseComp_alu_sound "D&A" false .xAndY cb rfl h d a m
 
 theorem codeComp_sound_D_and_M (d a m : BitVec 16) :
-    ∀ cb, codeComp "D&M" = some cb → evalCompBits cb d a m = d &&& m := by
-  intro cb h; cases h; exact parseComp_alu_sound "D&M" true .xAndY rfl d a m
+    ∀ cb, codeComp "D&M" = some cb → evalCompBits cb d a m = d &&& m :=
+  fun cb h => parseComp_alu_sound "D&M" true .xAndY cb rfl h d a m
 
 theorem codeComp_sound_D_or_A (d a m : BitVec 16) :
-    ∀ cb, codeComp "D|A" = some cb → evalCompBits cb d a m = d ||| a := by
-  intro cb h; cases h; exact parseComp_alu_sound "D|A" false .xOrY rfl d a m
+    ∀ cb, codeComp "D|A" = some cb → evalCompBits cb d a m = d ||| a :=
+  fun cb h => parseComp_alu_sound "D|A" false .xOrY cb rfl h d a m
 
 theorem codeComp_sound_D_or_M (d a m : BitVec 16) :
-    ∀ cb, codeComp "D|M" = some cb → evalCompBits cb d a m = d ||| m := by
-  intro cb h; cases h; exact parseComp_alu_sound "D|M" true .xOrY rfl d a m
+    ∀ cb, codeComp "D|M" = some cb → evalCompBits cb d a m = d ||| m :=
+  fun cb h => parseComp_alu_sound "D|M" true .xOrY cb rfl h d a m
 
 /-! ### Uniqueness / Bijectivity of Mnemonic Tables -/
 

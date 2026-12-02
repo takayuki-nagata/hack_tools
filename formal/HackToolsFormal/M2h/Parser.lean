@@ -28,9 +28,11 @@ def Reg.hackSym : Reg → String
 
 /-- 15-bit Data RAM address backing each virtual MSP430 register in Hack RAM
     (`r1` maps to `SP = RAM[0]`, `r2..r15` map to `R2..R15 = RAM[2..15]`).
-    `r0` (`pc`) is not supported as a general data operand (`m2h` rejects `r0`/`pc` in
-    `reg_to_hack_symbol` to avoid aliasing `RAM[0] = SP`); its `0#15` entry here is a
-    placeholder excluded by `r ≠ .r0` in `StateMatchesRam` and all semantics-preservation theorems. -/
+    `r0` (`pc`) is not supported as a general data operand: both `m2h` (`reg_to_hack_symbol`
+    raises `ValueError`) and the Lean model (`regToHackSymbol` returns `none`, propagated
+    through `emitLoadOperand`/`emitStoreOperand`/`emitInstr`) reject `r0`/`pc` to avoid
+    aliasing `RAM[0] = SP`. The `0#15` entry here is a placeholder excluded by `r ≠ .r0`
+    in `StateMatchesRam` and all semantics-preservation theorems. -/
 def Reg.ramAddr : Reg → BitVec 15
   | .r0  => 0#15  | .r1  => 0#15  | .r2  => 2#15  | .r3  => 3#15
   | .r4  => 4#15  | .r5  => 5#15  | .r6  => 6#15  | .r7  => 7#15
@@ -138,17 +140,19 @@ def canonicalRegisters : List String :=
 def isRegister (name : String) : Bool :=
   canonicalRegisters.contains (normalizeRegisterName name)
 
-/-- Map normalized MSP430 register name to Hack predefined symbol (`m2h/src/m2h/emitter.py`). -/
-def regToHackSymbol (regName : String) : String :=
+/-- Map normalized MSP430 register name (`r1..r15`) to Hack predefined symbol
+    (`m2h/src/m2h/emitter.py`). Returns `none` for `r0`/`pc` because Hack `RAM[0]`
+    is reserved for `SP` (`r1`). -/
+def regToHackSymbol (regName : String) : Option String :=
   match toLowerAscii regName with
-  | "r0" | "pc" => "R0"
-  | "r1" | "sp" => "SP"
-  | "r2" | "sr" => "R2"
-  | "r3" | "cg" => "R3"
+  | "r0" | "pc" => none
+  | "r1" | "sp" => some "SP"
+  | "r2" | "sr" => some "R2"
+  | "r3" | "cg" => some "R3"
   | r =>
     match r.toList with
-    | 'r' :: rest => "R" ++ String.ofList rest
-    | _ => r
+    | 'r' :: rest => some ("R" ++ String.ofList rest)
+    | _ => some r
 
 /-- Sanitize symbols and labels for Hack Assembler compatibility (`m2h/src/m2h/emitter.py`). -/
 def sanitizeSymbol (name : String) : String :=
@@ -356,8 +360,9 @@ theorem Reg.parse?_toCanonical (r : Reg) :
   cases r <;> decide
 
 @[simp]
-theorem Reg.hackSym_eq (r : Reg) :
-    regToHackSymbol r.toCanonical = r.hackSym := by
+theorem Reg.hackSym_eq (r : Reg) (hr : r ≠ .r0) :
+    regToHackSymbol r.toCanonical = some r.hackSym := by
+  revert hr
   cases r <;> decide
 
 @[simp]
@@ -402,10 +407,16 @@ theorem normalizeRegisterName_idempotent_all :
     allRegs.all (fun r => normalizeRegisterName (normalizeRegisterName r) == normalizeRegisterName r) = true := by
   decide
 
-/-- Every valid MSP430 register maps via `regToHackSymbol` to a predefined symbol in `has`. -/
+/-- Every non-PC MSP430 register (`r1..r15`, `sp`, `sr`, `cg`) maps via `regToHackSymbol`
+    to a predefined symbol in `has`, while `r0` and `pc` are rejected (`none`). -/
 theorem regToHackSymbol_all_in_has_predefined :
-    let allRegs := canonicalRegisters ++ ["sp", "pc", "sr", "cg"]
-    allRegs.all (fun r => Has.symContains Has.predefinedSymbols (regToHackSymbol r)) = true := by
+    let dataRegs := (canonicalRegisters.filter (· != "r0")) ++ ["sp", "sr", "cg"]
+    dataRegs.all (fun r =>
+      match regToHackSymbol r with
+      | some sym => Has.symContains Has.predefinedSymbols sym
+      | none => false) = true ∧
+    regToHackSymbol "r0" = none ∧
+    regToHackSymbol "pc" = none := by
   decide
 
 /-- `sanitizeSymbol` maps empty string to empty string and `.L2` to `DOT_L2`. -/

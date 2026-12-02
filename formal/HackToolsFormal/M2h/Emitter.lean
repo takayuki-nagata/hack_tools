@@ -130,73 +130,76 @@ private def maskByteLines (width : OpWidth) : List String :=
 /-! ### Canonical Operand Load & Store Emission -/
 
 /-- Pure specification of `HackEmitter.emit_load_operand` (`m2h/src/m2h/emitter.py`)
-    with full 16-bit immediate range support (`[-32768, 65535]`) and `.b` byte masking. -/
-def emitLoadOperand (op : Operand) (width : OpWidth := .word) : List String :=
+    with full 16-bit immediate range support (`[-32768, 65535]`), `.b` byte masking,
+    and `none` rejection on unsupported `r0`/`pc` register operands. -/
+def emitLoadOperand (op : Operand) (width : OpWidth := .word) : Option (List String) :=
   match op.opType with
-  | .register =>
-    let sym := regToHackSymbol op.value
-    [s!"@{sym}", "D=M"] ++ maskByteLines width
+  | .register => do
+    let sym ← regToHackSymbol op.value
+    return [s!"@{sym}", "D=M"] ++ maskByteLines width
   | .immediate =>
     let valStr := trimAscii op.value
     match parseSignedInt valStr with
     | some n =>
       let w := width.mask (BitVec.ofInt 16 n)
-      emitImm16 w
+      some (emitImm16 w)
     | none =>
       match parseSymOffset valStr with
       | some (baseSym, isAdd, off) =>
         let opLine := if isAdd then "D=D+A" else "D=D-A"
-        [s!"@{baseSym}", "D=A", s!"@{off}", opLine] ++ maskByteLines width
+        some ([s!"@{baseSym}", "D=A", s!"@{off}", opLine] ++ maskByteLines width)
       | none =>
         let sym := sanitizeSymbol valStr
-        [s!"@{sym}", "D=A"] ++ maskByteLines width
-  | .indirect =>
-    let sym := regToHackSymbol op.value
-    [s!"@{sym}", "A=M", "D=M"] ++ maskByteLines width
-  | .indirectAutoinc =>
-    let sym := regToHackSymbol op.value
+        some ([s!"@{sym}", "D=A"] ++ maskByteLines width)
+  | .indirect => do
+    let sym ← regToHackSymbol op.value
+    return [s!"@{sym}", "A=M", "D=M"] ++ maskByteLines width
+  | .indirectAutoinc => do
+    let sym ← regToHackSymbol op.value
     match width with
-    | .byte => [s!"@{sym}", "A=M", "D=M", s!"@{sym}", "M=M+1", "@255", "D=D&A"]
-    | .word => [s!"@{sym}", "A=M", "D=M", s!"@{sym}", "M=M+1", s!"@{sym}", "M=M+1"]
-  | .indexed =>
-    let sym := regToHackSymbol (op.reg.getD "r0")
+    | .byte => return [s!"@{sym}", "A=M", "D=M", s!"@{sym}", "M=M+1", "@255", "D=D&A"]
+    | .word => return [s!"@{sym}", "A=M", "D=M", s!"@{sym}", "M=M+1", s!"@{sym}", "M=M+1"]
+  | .indexed => do
+    let r ← op.reg
+    let sym ← regToHackSymbol r
     if op.value == "0" then
-      [s!"@{sym}", "A=M", "D=M"] ++ maskByteLines width
+      return [s!"@{sym}", "A=M", "D=M"] ++ maskByteLines width
     else
       let loadOffset :=
         match parseSignedInt op.value with
         | some n => emitImm16 (BitVec.ofInt 16 n)
         | none => [s!"@{sanitizeSymbol op.value}", "D=A"]
-      loadOffset ++ [s!"@{sym}", "A=D+M", "D=M"] ++ maskByteLines width
+      return loadOffset ++ [s!"@{sym}", "A=D+M", "D=M"] ++ maskByteLines width
   | .absolute =>
     let valStr := trimAscii op.value
     match parseSymOffset valStr with
     | some (baseSym, isAdd, off) =>
       let addrLine := if isAdd then "A=D+A" else "A=D-A"
-      [s!"@{baseSym}", "D=A", s!"@{off}", addrLine, "D=M"] ++ maskByteLines width
+      some ([s!"@{baseSym}", "D=A", s!"@{off}", addrLine, "D=M"] ++ maskByteLines width)
     | none =>
       let sym := sanitizeSymbol valStr
-      [s!"@{sym}", "D=M"] ++ maskByteLines width
+      some ([s!"@{sym}", "D=M"] ++ maskByteLines width)
 
 /-- Pure specification of `HackEmitter.emit_store_operand` (`m2h/src/m2h/emitter.py`). -/
 def emitStoreOperand (op : Operand) : Option (List String) :=
   match op.opType with
-  | .register =>
-    let sym := regToHackSymbol op.value
-    some [s!"@{sym}", "M=D"]
-  | .indirect =>
-    let sym := regToHackSymbol op.value
-    some [s!"@{sym}", "A=M", "M=D"]
-  | .indexed =>
-    let sym := regToHackSymbol (op.reg.getD "r0")
+  | .register => do
+    let sym ← regToHackSymbol op.value
+    return [s!"@{sym}", "M=D"]
+  | .indirect => do
+    let sym ← regToHackSymbol op.value
+    return [s!"@{sym}", "A=M", "M=D"]
+  | .indexed => do
+    let r ← op.reg
+    let sym ← regToHackSymbol r
     if op.value == "0" then
-      some [s!"@{sym}", "A=M", "M=D"]
+      return [s!"@{sym}", "A=M", "M=D"]
     else
       let loadOffset :=
         match parseSignedInt op.value with
         | some n => emitImm16 (BitVec.ofInt 16 n)
         | none => [s!"@{sanitizeSymbol op.value}", "D=A"]
-      some (["@__M2H_TMP_VAL", "M=D"] ++ loadOffset ++
+      return (["@__M2H_TMP_VAL", "M=D"] ++ loadOffset ++
         [ s!"@{sym}", "D=D+M", "@__M2H_TMP_ADDR", "M=D"
         , "@__M2H_TMP_VAL", "D=M", "@__M2H_TMP_ADDR", "A=M", "M=D" ])
   | .absolute =>
@@ -244,65 +247,74 @@ def emitInstr (mn : String) (ops : List Operand) (callCounter : Nat := 0)
     (width : OpWidth := .word) : Option (List String × Nat) :=
   match mn, ops with
   | "mov", [src, dst] => do
+    let ld ← emitLoadOperand src width
     let st ← emitStoreOperand dst
-    return (emitLoadOperand src width ++ st, callCounter)
+    return (ld ++ st, callCounter)
   | "add", [src, dst] => do
     if width == .word && src.opType == .immediate && dst.opType == .register then
-      let sym := regToHackSymbol dst.value
+      let sym ← regToHackSymbol dst.value
       if src.value == "1" then return ([s!"@{sym}", "M=M+1"], callCounter)
       if src.value == "-1" then return ([s!"@{sym}", "M=M-1"], callCounter)
-    let ld := emitLoadOperand src width
+    let ld ← emitLoadOperand src width
     if width == .word && dst.opType == .register then
-      let sym := regToHackSymbol dst.value
+      let sym ← regToHackSymbol dst.value
       return (ld ++ [s!"@{sym}", "M=D+M"], callCounter)
     else
+      let ldDst ← emitLoadOperand dst width
       let st ← emitStoreOperand dst
-      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ emitLoadOperand dst width ++
+      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ ldDst ++
               ["@__M2H_TMP_VAL", "D=D+M"] ++ maskByteLines width ++ st, callCounter)
   | "sub", [src, dst] => do
     if width == .word && src.opType == .immediate && dst.opType == .register then
-      let sym := regToHackSymbol dst.value
+      let sym ← regToHackSymbol dst.value
       if src.value == "1" then return ([s!"@{sym}", "M=M-1"], callCounter)
       if src.value == "-1" then return ([s!"@{sym}", "M=M+1"], callCounter)
-    let ld := emitLoadOperand src width
+    let ld ← emitLoadOperand src width
     if width == .word && dst.opType == .register then
-      let sym := regToHackSymbol dst.value
+      let sym ← regToHackSymbol dst.value
       return (ld ++ [s!"@{sym}", "M=M-D"], callCounter)
     else
+      let ldDst ← emitLoadOperand dst width
       let st ← emitStoreOperand dst
-      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ emitLoadOperand dst width ++
+      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ ldDst ++
               ["@__M2H_TMP_VAL", "D=D-M"] ++ maskByteLines width ++ st, callCounter)
   | "and", [src, dst] => do
-    let ld := emitLoadOperand src width
+    let ld ← emitLoadOperand src width
     if width == .word && dst.opType == .register then
-      let sym := regToHackSymbol dst.value
+      let sym ← regToHackSymbol dst.value
       return (ld ++ [s!"@{sym}", "M=D&M"], callCounter)
     else
+      let ldDst ← emitLoadOperand dst width
       let st ← emitStoreOperand dst
-      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ emitLoadOperand dst width ++
+      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ ldDst ++
               ["@__M2H_TMP_VAL", "D=D&M"] ++ maskByteLines width ++ st, callCounter)
   | "bis", [src, dst] => do
-    let ld := emitLoadOperand src width
+    let ld ← emitLoadOperand src width
     if width == .word && dst.opType == .register then
-      let sym := regToHackSymbol dst.value
+      let sym ← regToHackSymbol dst.value
       return (ld ++ [s!"@{sym}", "M=D|M"], callCounter)
     else
+      let ldDst ← emitLoadOperand dst width
       let st ← emitStoreOperand dst
-      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ emitLoadOperand dst width ++
+      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ ldDst ++
               ["@__M2H_TMP_VAL", "D=D|M"] ++ maskByteLines width ++ st, callCounter)
   | "bic", [src, dst] => do
-    let ld := emitLoadOperand src width ++ ["D=!D"]
+    let ldSrc ← emitLoadOperand src width
+    let ld := ldSrc ++ ["D=!D"]
     if width == .word && dst.opType == .register then
-      let sym := regToHackSymbol dst.value
+      let sym ← regToHackSymbol dst.value
       return (ld ++ [s!"@{sym}", "M=D&M"], callCounter)
     else
+      let ldDst ← emitLoadOperand dst width
       let st ← emitStoreOperand dst
-      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ emitLoadOperand dst width ++
+      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ ldDst ++
               ["@__M2H_TMP_VAL", "D=D&M"] ++ maskByteLines width ++ st, callCounter)
   | "xor", [src, dst] => do
+    let ldSrc ← emitLoadOperand src width
+    let ldDst ← emitLoadOperand dst width
     let st ← emitStoreOperand dst
-    return (emitLoadOperand src width ++ ["@__M2H_TMP_A", "M=D"] ++
-            emitLoadOperand dst width ++ ["@__M2H_TMP_B", "M=D"] ++
+    return (ldSrc ++ ["@__M2H_TMP_A", "M=D"] ++
+            ldDst ++ ["@__M2H_TMP_B", "M=D"] ++
             ["@__M2H_TMP_A", "D=M", "@__M2H_TMP_B", "D=D|M", "@__M2H_TMP_OR", "M=D"] ++
             ["@__M2H_TMP_A", "D=M", "@__M2H_TMP_B", "D=D&M", "D=!D"] ++
             ["@__M2H_TMP_OR", "D=D&M"] ++ maskByteLines width ++ st, callCounter)
@@ -311,53 +323,68 @@ def emitInstr (mn : String) (ops : List Operand) (callCounter : Nat := 0)
     return (["@0", "D=A"] ++ st, callCounter)
   | "inc", [dst] => do
     if width == .word && dst.opType == .register then
-      return ([s!"@{regToHackSymbol dst.value}", "M=M+1"], callCounter)
+      let sym ← regToHackSymbol dst.value
+      return ([s!"@{sym}", "M=M+1"], callCounter)
+    let ldDst ← emitLoadOperand dst width
     let st ← emitStoreOperand dst
-    return (emitLoadOperand dst width ++ ["D=D+1"] ++ maskByteLines width ++ st, callCounter)
+    return (ldDst ++ ["D=D+1"] ++ maskByteLines width ++ st, callCounter)
   | "incd", [dst] => do
     if width == .word && dst.opType == .register then
-      let s := regToHackSymbol dst.value
+      let s ← regToHackSymbol dst.value
       return ([s!"@{s}", "M=M+1", s!"@{s}", "M=M+1"], callCounter)
+    let ldDst ← emitLoadOperand dst width
     let st ← emitStoreOperand dst
-    return (emitLoadOperand dst width ++ ["D=D+1", "D=D+1"] ++ maskByteLines width ++ st, callCounter)
+    return (ldDst ++ ["D=D+1", "D=D+1"] ++ maskByteLines width ++ st, callCounter)
   | "dec", [dst] => do
     if width == .word && dst.opType == .register then
-      return ([s!"@{regToHackSymbol dst.value}", "M=M-1"], callCounter)
+      let sym ← regToHackSymbol dst.value
+      return ([s!"@{sym}", "M=M-1"], callCounter)
+    let ldDst ← emitLoadOperand dst width
     let st ← emitStoreOperand dst
-    return (emitLoadOperand dst width ++ ["D=D-1"] ++ maskByteLines width ++ st, callCounter)
+    return (ldDst ++ ["D=D-1"] ++ maskByteLines width ++ st, callCounter)
   | "decd", [dst] => do
     if width == .word && dst.opType == .register then
-      let s := regToHackSymbol dst.value
+      let s ← regToHackSymbol dst.value
       return ([s!"@{s}", "M=M-1", s!"@{s}", "M=M-1"], callCounter)
+    let ldDst ← emitLoadOperand dst width
     let st ← emitStoreOperand dst
-    return (emitLoadOperand dst width ++ ["D=D-1", "D=D-1"] ++ maskByteLines width ++ st, callCounter)
+    return (ldDst ++ ["D=D-1", "D=D-1"] ++ maskByteLines width ++ st, callCounter)
   | "inv", [dst] => do
     if width == .word && dst.opType == .register then
-      return ([s!"@{regToHackSymbol dst.value}", "M=!M"], callCounter)
+      let sym ← regToHackSymbol dst.value
+      return ([s!"@{sym}", "M=!M"], callCounter)
+    let ldDst ← emitLoadOperand dst width
     let st ← emitStoreOperand dst
-    return (emitLoadOperand dst width ++ ["D=!D"] ++ maskByteLines width ++ st, callCounter)
+    return (ldDst ++ ["D=!D"] ++ maskByteLines width ++ st, callCounter)
   | "neg", [dst] => do
     if width == .word && dst.opType == .register then
-      return ([s!"@{regToHackSymbol dst.value}", "M=-M"], callCounter)
+      let sym ← regToHackSymbol dst.value
+      return ([s!"@{sym}", "M=-M"], callCounter)
+    let ldDst ← emitLoadOperand dst width
     let st ← emitStoreOperand dst
-    return (emitLoadOperand dst width ++ ["D=-D"] ++ maskByteLines width ++ st, callCounter)
-  | "tst", [dst] =>
-    some (emitLoadOperand dst width ++
+    return (ldDst ++ ["D=-D"] ++ maskByteLines width ++ st, callCounter)
+  | "tst", [dst] => do
+    let ldDst ← emitLoadOperand dst width
+    return (ldDst ++
       [ "@__M2H_CMP_DST", "M=D"
       , "@__M2H_CMP_DIFF", "M=D"
       , "@__M2H_CMP_SRC", "M=0"
       , "@__M2H_CMP_DIFF", "D=M" ], callCounter)
-  | "cmp", [src, dst] =>
-    some (emitLoadOperand src width ++ ["@__M2H_CMP_SRC", "M=D"] ++
-          emitLoadOperand dst width ++
-          ["@__M2H_CMP_DST", "M=D", "@__M2H_CMP_SRC", "D=D-M", "@__M2H_CMP_DIFF", "M=D"],
-          callCounter)
-  | "bit", [src, dst] =>
-    let ld := emitLoadOperand src width
+  | "cmp", [src, dst] => do
+    let ldSrc ← emitLoadOperand src width
+    let ldDst ← emitLoadOperand dst width
+    return (ldSrc ++ ["@__M2H_CMP_SRC", "M=D"] ++
+            ldDst ++
+            ["@__M2H_CMP_DST", "M=D", "@__M2H_CMP_SRC", "D=D-M", "@__M2H_CMP_DIFF", "M=D"],
+            callCounter)
+  | "bit", [src, dst] => do
+    let ld ← emitLoadOperand src width
     if width == .word && dst.opType == .register then
-      some (ld ++ [s!"@{regToHackSymbol dst.value}", "D=D&M"], callCounter)
+      let sym ← regToHackSymbol dst.value
+      return (ld ++ [s!"@{sym}", "D=D&M"], callCounter)
     else
-      some (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ emitLoadOperand dst width ++ ["@__M2H_TMP_VAL", "D=D&M"], callCounter)
+      let ldDst ← emitLoadOperand dst width
+      return (ld ++ ["@__M2H_TMP_VAL", "M=D"] ++ ldDst ++ ["@__M2H_TMP_VAL", "D=D&M"], callCounter)
   | "jeq", [tgt] | "jz", [tgt] =>
     some ([s!"@{sanitizeSymbol tgt.value}", "D;JEQ"], callCounter)
   | "jne", [tgt] | "jnz", [tgt] =>
@@ -374,53 +401,58 @@ def emitInstr (mn : String) (ops : List Operand) (callCounter : Nat := 0)
     some (emitUnsignedCmpEval ++ [s!"@{sanitizeSymbol tgt.value}", "D;JLT"], callCounter)
   | "jmp", [tgt] =>
     some ([s!"@{sanitizeSymbol tgt.value}", "0;JMP"], callCounter)
-  | "push", [src] =>
-    some (emitLoadOperand src width ++ ["@SP", "M=M-1", "M=M-1", "A=M", "M=D"], callCounter)
+  | "push", [src] => do
+    let ldSrc ← emitLoadOperand src width
+    return (ldSrc ++ ["@SP", "M=M-1", "M=M-1", "A=M", "M=D"], callCounter)
   | "pop", [dst] => do
     let st ← emitStoreOperand dst
     return (["@SP", "A=M", "D=M", "@SP", "M=M+1", "M=M+1"] ++ maskByteLines width ++ st, callCounter)
-  | "call", [tgt] =>
+  | "call", [tgt] => do
     let nextCnt := callCounter + 1
     let retLbl := s!"__RET_LBL_{nextCnt}"
     let pushRet := [s!"@{retLbl}", "D=A", "@SP", "M=M-1", "M=M-1", "A=M", "M=D"]
     match tgt.opType with
     | .register =>
-      let sym := regToHackSymbol tgt.value
-      some (pushRet ++ [s!"@{sym}", "A=M", "0;JMP", s!"({retLbl})"], nextCnt)
+      let sym ← regToHackSymbol tgt.value
+      return (pushRet ++ [s!"@{sym}", "A=M", "0;JMP", s!"({retLbl})"], nextCnt)
     | .immediate | .absolute =>
       let fnSym := sanitizeSymbol tgt.value
-      some (pushRet ++ [s!"@{fnSym}", "0;JMP", s!"({retLbl})"], nextCnt)
+      return (pushRet ++ [s!"@{fnSym}", "0;JMP", s!"({retLbl})"], nextCnt)
     | _ =>
-      some (pushRet ++ emitLoadOperand tgt .word ++ ["A=D", "0;JMP", s!"({retLbl})"], nextCnt)
+      let ldTgt ← emitLoadOperand tgt .word
+      return (pushRet ++ ldTgt ++ ["A=D", "0;JMP", s!"({retLbl})"], nextCnt)
   | "ret", [] =>
     some (["@SP", "A=M", "D=M", "@SP", "M=M+1", "M=M+1", "A=D", "0;JMP"], callCounter)
   | "rla", [dst] => do
     if width == .word && dst.opType == .register then
-      let s := regToHackSymbol dst.value
+      let s ← regToHackSymbol dst.value
       return ([s!"@{s}", "D=M", s!"@{s}", "M=D+M"], callCounter)
+    let ldDst ← emitLoadOperand dst width
     let st ← emitStoreOperand dst
-    return (emitLoadOperand dst width ++ ["@__M2H_TMP_VAL", "M=D", "D=D+M"] ++
+    return (ldDst ++ ["@__M2H_TMP_VAL", "M=D", "D=D+M"] ++
             maskByteLines width ++ st, callCounter)
   | "rra", [dst] => do
+    let ldDst ← emitLoadOperand dst width
     let st ← emitStoreOperand dst
     let nextCnt := callCounter + 1
     let retLbl := s!"__RET_LBL_{nextCnt}"
     let helperSym := match width with | .byte => "__m2h_rra_b" | .word => "__m2h_rra"
-    return (emitLoadOperand dst width ++
+    return (ldDst ++
             [ "@__M2H_LIB_IN", "M=D"
             , s!"@{retLbl}", "D=A", "@SP", "M=M-1", "M=M-1", "A=M", "M=D"
             , s!"@{helperSym}", "0;JMP", s!"({retLbl})"
             , "@__M2H_LIB_RES", "D=M" ] ++ maskByteLines width ++ st, nextCnt)
-  | "br", [tgt] =>
+  | "br", [tgt] => do
     match tgt.opType with
     | .register =>
-      let sym := regToHackSymbol tgt.value
-      some ([s!"@{sym}", "A=M", "0;JMP"], callCounter)
+      let sym ← regToHackSymbol tgt.value
+      return ([s!"@{sym}", "A=M", "0;JMP"], callCounter)
     | .immediate | .absolute =>
       let sym := sanitizeSymbol tgt.value
-      some ([s!"@{sym}", "0;JMP"], callCounter)
+      return ([s!"@{sym}", "0;JMP"], callCounter)
     | _ =>
-      some (emitLoadOperand tgt .word ++ ["A=D", "0;JMP"], callCounter)
+      let ldTgt ← emitLoadOperand tgt .word
+      return (ldTgt ++ ["A=D", "0;JMP"], callCounter)
   | "nop", [] =>
     some (["// nop"], callCounter)
   | _, _ => none
@@ -428,10 +460,11 @@ def emitInstr (mn : String) (ops : List Operand) (callCounter : Nat := 0)
 /-- Emit a 1-bit logical right shift (`rrc` immediately preceded by `clrc`). -/
 def emitRrcLogical (dst : Operand) (callCounter : Nat := 0)
     (width : OpWidth := .word) : Option (List String × Nat) := do
+  let ldDst ← emitLoadOperand dst width
   let st ← emitStoreOperand dst
   let nextCnt := callCounter + 1
   let retLbl := s!"__RET_LBL_{nextCnt}"
-  return (emitLoadOperand dst width ++
+  return (ldDst ++
           [ "@__M2H_LIB_IN", "M=D"
           , s!"@{retLbl}", "D=A", "@SP", "M=M-1", "M=M-1", "A=M", "M=D"
           , "@__m2h_rrc", "0;JMP", s!"({retLbl})"
@@ -677,14 +710,18 @@ private theorem Reg.at_isEmpty_false (r : Reg) :
   cases r <;> decide
 
 @[simp]
-theorem emitLoadOperand_reg_word (r : Reg) :
-    emitLoadOperand r.toOperand .word = ["@" ++ r.hackSym, "D=M"] := by
-  cases r <;> rfl
+theorem emitLoadOperand_reg_word (r : Reg) (hr : r ≠ .r0) :
+    emitLoadOperand r.toOperand .word = some ["@" ++ r.hackSym, "D=M"] := by
+  cases r with
+  | r0 => exact absurd rfl hr
+  | _ => rfl
 
 @[simp]
-theorem emitStoreOperand_reg (r : Reg) :
+theorem emitStoreOperand_reg (r : Reg) (hr : r ≠ .r0) :
     emitStoreOperand r.toOperand = some ["@" ++ r.hackSym, "M=D"] := by
-  cases r <;> rfl
+  cases r with
+  | r0 => exact absurd rfl hr
+  | _ => rfl
 
 @[simp]
 private theorem parseSourceLines_go_cons (acc : List Command) (l : String) (ls : List String) :
@@ -741,9 +778,9 @@ private theorem clean_and_parse_c_lines :
   decide
 
 /-- Assembling `M2h.emitInstr "mov" [src.toOperand, dst.toOperand]` via `Has`
-    succeeds for all `src, dst : Reg` and produces the exact 4-instruction sequence
-    `[@src, D=M, @dst, M=D]`. -/
-theorem emit_and_assemble_mov_reg_reg (src dst : Reg) :
+    succeeds for all `src, dst : Reg` (`src ≠ .r0`, `dst ≠ .r0`) and produces the exact
+    4-instruction sequence `[@src, D=M, @dst, M=D]`. -/
+theorem emit_and_assemble_mov_reg_reg (src dst : Reg) (hsrc : src ≠ .r0) (hdst : dst ≠ .r0) :
     ∃ lines rom,
       emitInstr "mov" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some rom ∧
@@ -752,13 +789,18 @@ theorem emit_and_assemble_mov_reg_reg (src dst : Reg) :
             , (Instr.a dst.ramAddr).encode
             , (Instr.c false .x { m := true } .null).encode ] := by
   refine ⟨["@" ++ src.hackSym, "D=M", "@" ++ dst.hackSym, "M=D"], _, ?_, ?_, rfl⟩
-  · cases src <;> cases dst <;> rfl
+  · cases src with
+    | r0 => exact absurd rfl hsrc
+    | _ =>
+      cases dst with
+      | r0 => exact absurd rfl hdst
+      | _ => rfl
   · unfold assembleEmittedBlock Has.parseSourceLines Has.pass2 Has.pass2Instrs
     simp [Has.pass2InstrGo, Has.encodeCInstr, Has.parseDest, Has.parseComp, Has.parseJump]
 
 /-- Assembling `M2h.emitInstr "add" [src.toOperand, dst.toOperand]` via `Has`
-    succeeds for all `src, dst : Reg` and produces `[@src, D=M, @dst, M=D+M]`. -/
-theorem emit_and_assemble_add_reg_reg (src dst : Reg) :
+    succeeds for all `src, dst : Reg` (`src ≠ .r0`, `dst ≠ .r0`) and produces `[@src, D=M, @dst, M=D+M]`. -/
+theorem emit_and_assemble_add_reg_reg (src dst : Reg) (hsrc : src ≠ .r0) (hdst : dst ≠ .r0) :
     ∃ lines rom,
       emitInstr "add" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some rom ∧
@@ -767,13 +809,18 @@ theorem emit_and_assemble_add_reg_reg (src dst : Reg) :
             , (Instr.a dst.ramAddr).encode
             , (Instr.c true .xPlusY { m := true } .null).encode ] := by
   refine ⟨["@" ++ src.hackSym, "D=M", "@" ++ dst.hackSym, "M=D+M"], _, ?_, ?_, rfl⟩
-  · cases src <;> cases dst <;> rfl
+  · cases src with
+    | r0 => exact absurd rfl hsrc
+    | _ =>
+      cases dst with
+      | r0 => exact absurd rfl hdst
+      | _ => rfl
   · unfold assembleEmittedBlock Has.parseSourceLines Has.pass2 Has.pass2Instrs
     simp [Has.pass2InstrGo, Has.encodeCInstr, Has.parseDest, Has.parseComp, Has.parseJump]
 
 /-- Assembling `M2h.emitInstr "sub" [src.toOperand, dst.toOperand]` via `Has`
-    succeeds for all `src, dst : Reg` and produces `[@src, D=M, @dst, M=M-D]`. -/
-theorem emit_and_assemble_sub_reg_reg (src dst : Reg) :
+    succeeds for all `src, dst : Reg` (`src ≠ .r0`, `dst ≠ .r0`) and produces `[@src, D=M, @dst, M=M-D]`. -/
+theorem emit_and_assemble_sub_reg_reg (src dst : Reg) (hsrc : src ≠ .r0) (hdst : dst ≠ .r0) :
     ∃ lines rom,
       emitInstr "sub" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some rom ∧
@@ -782,13 +829,18 @@ theorem emit_and_assemble_sub_reg_reg (src dst : Reg) :
             , (Instr.a dst.ramAddr).encode
             , (Instr.c true .yMinusX { m := true } .null).encode ] := by
   refine ⟨["@" ++ src.hackSym, "D=M", "@" ++ dst.hackSym, "M=M-D"], _, ?_, ?_, rfl⟩
-  · cases src <;> cases dst <;> rfl
+  · cases src with
+    | r0 => exact absurd rfl hsrc
+    | _ =>
+      cases dst with
+      | r0 => exact absurd rfl hdst
+      | _ => rfl
   · unfold assembleEmittedBlock Has.parseSourceLines Has.pass2 Has.pass2Instrs
     simp [Has.pass2InstrGo, Has.encodeCInstr, Has.parseDest, Has.parseComp, Has.parseJump]
 
 /-- Assembling `M2h.emitInstr "and" [src.toOperand, dst.toOperand]` via `Has`
-    succeeds for all `src, dst : Reg` and produces `[@src, D=M, @dst, M=D&M]`. -/
-theorem emit_and_assemble_and_reg_reg (src dst : Reg) :
+    succeeds for all `src, dst : Reg` (`src ≠ .r0`, `dst ≠ .r0`) and produces `[@src, D=M, @dst, M=D&M]`. -/
+theorem emit_and_assemble_and_reg_reg (src dst : Reg) (hsrc : src ≠ .r0) (hdst : dst ≠ .r0) :
     ∃ lines rom,
       emitInstr "and" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some rom ∧
@@ -797,13 +849,18 @@ theorem emit_and_assemble_and_reg_reg (src dst : Reg) :
             , (Instr.a dst.ramAddr).encode
             , (Instr.c true .xAndY { m := true } .null).encode ] := by
   refine ⟨["@" ++ src.hackSym, "D=M", "@" ++ dst.hackSym, "M=D&M"], _, ?_, ?_, rfl⟩
-  · cases src <;> cases dst <;> rfl
+  · cases src with
+    | r0 => exact absurd rfl hsrc
+    | _ =>
+      cases dst with
+      | r0 => exact absurd rfl hdst
+      | _ => rfl
   · unfold assembleEmittedBlock Has.parseSourceLines Has.pass2 Has.pass2Instrs
     simp [Has.pass2InstrGo, Has.encodeCInstr, Has.parseDest, Has.parseComp, Has.parseJump]
 
 /-- Assembling `M2h.emitInstr "bis" [src.toOperand, dst.toOperand]` via `Has`
-    succeeds for all `src, dst : Reg` and produces `[@src, D=M, @dst, M=D|M]`. -/
-theorem emit_and_assemble_bis_reg_reg (src dst : Reg) :
+    succeeds for all `src, dst : Reg` (`src ≠ .r0`, `dst ≠ .r0`) and produces `[@src, D=M, @dst, M=D|M]`. -/
+theorem emit_and_assemble_bis_reg_reg (src dst : Reg) (hsrc : src ≠ .r0) (hdst : dst ≠ .r0) :
     ∃ lines rom,
       emitInstr "bis" [src.toOperand, dst.toOperand] 0 .word = some (lines, 0) ∧
       assembleEmittedBlock lines = some rom ∧
@@ -812,7 +869,12 @@ theorem emit_and_assemble_bis_reg_reg (src dst : Reg) :
             , (Instr.a dst.ramAddr).encode
             , (Instr.c true .xOrY { m := true } .null).encode ] := by
   refine ⟨["@" ++ src.hackSym, "D=M", "@" ++ dst.hackSym, "M=D|M"], _, ?_, ?_, rfl⟩
-  · cases src <;> cases dst <;> rfl
+  · cases src with
+    | r0 => exact absurd rfl hsrc
+    | _ =>
+      cases dst with
+      | r0 => exact absurd rfl hdst
+      | _ => rfl
   · unfold assembleEmittedBlock Has.parseSourceLines Has.pass2 Has.pass2Instrs
     simp [Has.pass2InstrGo, Has.encodeCInstr, Has.parseDest, Has.parseComp, Has.parseJump]
 
@@ -894,7 +956,7 @@ theorem emit_mov_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
         st'.ram dst.ramAddr = BinAluOp.mov.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
-  rcases emit_and_assemble_mov_reg_reg src dst with ⟨lines, code, hem, hasm, rfl⟩
+  rcases emit_and_assemble_mov_reg_reg src dst hsrc hdst with ⟨lines, code, hem, hasm, rfl⟩
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr false .x st hpc hload
@@ -925,7 +987,7 @@ theorem emit_add_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
         st'.ram dst.ramAddr = BinAluOp.add.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
-  rcases emit_and_assemble_add_reg_reg src dst with ⟨lines, code, hem, hasm, rfl⟩
+  rcases emit_and_assemble_add_reg_reg src dst hsrc hdst with ⟨lines, code, hem, hasm, rfl⟩
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr true .xPlusY st hpc hload
@@ -956,7 +1018,7 @@ theorem emit_sub_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
         st'.ram dst.ramAddr = BinAluOp.sub.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
-  rcases emit_and_assemble_sub_reg_reg src dst with ⟨lines, code, hem, hasm, rfl⟩
+  rcases emit_and_assemble_sub_reg_reg src dst hsrc hdst with ⟨lines, code, hem, hasm, rfl⟩
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr true .yMinusX st hpc hload
@@ -987,7 +1049,7 @@ theorem emit_and_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
         st'.ram dst.ramAddr = BinAluOp.and_.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
-  rcases emit_and_assemble_and_reg_reg src dst with ⟨lines, code, hem, hasm, rfl⟩
+  rcases emit_and_assemble_and_reg_reg src dst hsrc hdst with ⟨lines, code, hem, hasm, rfl⟩
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr true .xAndY st hpc hload
@@ -1018,7 +1080,7 @@ theorem emit_bis_reg_reg_preserves_semantics (src dst : Reg) (fullRom : Rom) (ba
         st'.ram dst.ramAddr = BinAluOp.bis.eval .word (st.ram src.ramAddr) (st.ram dst.ramAddr) ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
-  rcases emit_and_assemble_bis_reg_reg src dst with ⟨lines, code, hem, hasm, rfl⟩
+  rcases emit_and_assemble_bis_reg_reg src dst hsrc hdst with ⟨lines, code, hem, hasm, rfl⟩
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc src.ramAddr dst.ramAddr true .xOrY st hpc hload
@@ -1048,9 +1110,11 @@ theorem emit_rla_reg_preserves_semantics (dst : Reg) (fullRom : Rom) (basePc : N
         st'.ram dst.ramAddr = (st.ram dst.ramAddr) <<< 1 ∧
         (∀ a, a ≠ dst.ramAddr → st'.ram a = st.ram a) ∧
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 4)) := by
-  rcases emit_and_assemble_add_reg_reg dst dst with ⟨lines, code, hadd, hasm, rfl⟩
+  rcases emit_and_assemble_add_reg_reg dst dst hdst hdst with ⟨lines, code, hadd, hasm, rfl⟩
   have hem : emitInstr "rla" [dst.toOperand] 0 .word = some (lines, 0) := by
-    cases dst <;> exact hadd
+    cases dst with
+    | r0 => exact absurd rfl hdst
+    | _ => exact hadd
   refine ⟨lines, _, hem, hasm, ?_⟩
   intro hload
   have hrun := runVm_relocatable_reg_op fullRom basePc dst.ramAddr dst.ramAddr true .xPlusY st hpc hload
@@ -1098,7 +1162,9 @@ theorem emit_push_reg_preserves_semantics (src : Reg) (fullRom : Rom) (basePc : 
           , (Instr.c true .y { a := true } .null).encode
           , (Instr.c false .x { m := true } .null).encode ],
           ?_, ?_, ?_⟩
-  · cases src <;> rfl
+  · cases src with
+    | r0 => exact absurd rfl hsrc
+    | _ => rfl
   · cases src <;> decide
   · intro hload
     rcases RomLoadedAt_head_tail _ _ _ _ hload with ⟨_, hf0, h1⟩
@@ -1605,16 +1671,17 @@ theorem emit_mov_imm_reg_preserves_semantics (immStr : String) (n : Int) (dst : 
         st'.cpu.pcReg = BitVec.ofNat 16 (basePc + (c1.length + 2))) := by
   let w := BitVec.ofInt 16 n
   have hmov : emitInstr "mov" [{ opType := .immediate, value := immStr }, dst.toOperand] 0 .word =
-      (do let st ← emitStoreOperand dst.toOperand
-          return (emitLoadOperand { opType := .immediate, value := immStr } .word ++ st, 0)) := rfl
+      (do let ld ← emitLoadOperand { opType := .immediate, value := immStr } .word
+          let st ← emitStoreOperand dst.toOperand
+          return (ld ++ st, 0)) := rfl
   have hem : emitInstr "mov" [{ opType := .immediate, value := immStr }, dst.toOperand] 0 .word =
       some (emitImm16 w ++ ["@" ++ dst.hackSym, "M=D"], 0) := by
     have hst : emitStoreOperand dst.toOperand = some ["@" ++ dst.hackSym, "M=D"] :=
-      emitStoreOperand_reg dst
-    have hld : emitLoadOperand { opType := .immediate, value := immStr } .word = emitImm16 w := by
+      emitStoreOperand_reg dst hdst
+    have hld : emitLoadOperand { opType := .immediate, value := immStr } .word = some (emitImm16 w) := by
       unfold emitLoadOperand
       simp only [himm, OpWidth.mask, w]
-    rw [hmov, hst, hld]
+    rw [hmov, hld, hst]
     rfl
   rcases runVm_emitImm16 w fullRom basePc st hpc with ⟨c1, hasm1, hrun1⟩
   rcases assemble_imm16_append_store_reg w dst with ⟨c1', hasm1', hasm12⟩

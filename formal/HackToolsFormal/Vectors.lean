@@ -151,7 +151,7 @@ def genM2hParserVectors : List String := Id.run do
   for r in regs do
     let norm := normalizeRegisterName r
     let isR := isRegister r
-    let hsym := if isR then (if norm == "r0" then "ERR" else regToHackSymbol norm) else "-"
+    let hsym := if isR then (regToHackSymbol norm).getD "ERR" else "-"
     out := out ++ [s!"REG|{r}|{norm}|{boolToBit isR}|{hsym}"]
 
   let syms := ["", ".L2", ".LC0", "main", "__mspabi_mpyi", "_foo_bar"]
@@ -229,8 +229,11 @@ def genM2hEmitterVectors : List String := Id.run do
     , ({ opType := .indexed, value := "-32768", reg := some "r4" }, false)
     , ({ opType := .absolute, value := "g_var" }, false) ]
   for (op, isByte) in loadOps do
-    let lines := emitLoadOperand op (if isByte then .byte else .word)
-    out := out ++ [s!"LOAD\t{op.opType.toTag}\t{op.value}\t{op.reg.getD ""}\t{boolToBit isByte}\t{joinLines lines}"]
+    match emitLoadOperand op (if isByte then .byte else .word) with
+    | some lines =>
+      out := out ++ [s!"LOAD\t{op.opType.toTag}\t{op.value}\t{op.reg.getD ""}\t{boolToBit isByte}\tOK\t{joinLines lines}"]
+    | none =>
+      out := out ++ [s!"LOAD\t{op.opType.toTag}\t{op.value}\t{op.reg.getD ""}\t{boolToBit isByte}\tERR"]
 
   let storeOps : List Operand :=
     [ { opType := .register, value := "r12" }

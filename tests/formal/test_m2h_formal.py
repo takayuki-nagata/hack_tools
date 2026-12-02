@@ -132,10 +132,15 @@ def test_m2h_emitter_formal_vectors() -> None:
         parts = line.split("\t")
         kind = parts[0]
         if kind == "LOAD":
-            _, op_tag, val, reg, is_byte_bit, exp_joined = parts
+            _, op_tag, val, reg, is_byte_bit, status = parts[:6]
             op = Operand(OP_TYPE_MAP[op_tag], val, reg if reg else None)
-            got = emitter.emit_load_operand(op, is_byte=(is_byte_bit == "1"))
-            assert got == exp_joined.split("\\n"), f"LOAD {op}"
+            if status == "ERR":
+                with pytest.raises(ValueError):
+                    emitter.emit_load_operand(op, is_byte=(is_byte_bit == "1"))
+            else:
+                exp_joined = parts[6]
+                got = emitter.emit_load_operand(op, is_byte=(is_byte_bit == "1"))
+                assert got == exp_joined.split("\\n"), f"LOAD {op}"
             checked += 1
         elif kind == "STORE":
             _, op_tag, val, reg, status = parts[:5]

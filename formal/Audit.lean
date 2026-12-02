@@ -271,9 +271,10 @@ private def nonLeanTerms : List String := [
   "mypy", "ruff", "pytest", "mutmut", "gcov",
   "crt0", "libm2h", "atoi", "itoa",
   "SP", "LCL", "ARG", "THIS", "THAT", "R0", "R15", "SCREEN", "KBD",
-  "RV32I", "BitVec", "sorry", "axiom",
+  "RV32I", "BitVec", "sorry", "axiom", "bv_decide", "__HALT",
   "jl", "jge", "jlo", "jnc", "jhs", "jc",
-  "hack_tools", "HackToolsFormal", "HackCpuFormal", "Has", "M2h", "M2h.Emitter"
+  "hack_tools", "HackToolsFormal", "HackCpuFormal", "Has", "M2h",
+  "Hack.Vm", "M2h.Emitter", "M2h.Runtime"
 ]
 
 -- Dynamically parse `<repoRoot>/README.md` (resolved from Audit.lean's source path,

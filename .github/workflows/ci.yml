@@ -192,7 +192,10 @@ jobs:
         run: make has
 
       - name: "Verify Lean 4 Formal Proofs & Build Vector Generator"
-        run: make formal-build
+        run: cd formal && lake build
+
+      - name: "Run Uncached Formal Axiom, Module & README Audit"
+        run: make formal-audit
 
       - name: "Generate Golden Test Vectors from Proven Lean 4 Models"
         run: make formal-gen

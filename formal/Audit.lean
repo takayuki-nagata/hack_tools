@@ -9,6 +9,9 @@ namespace HackToolsFormal.Audit
 private def isProjectModule (m : Name) : Bool :=
   m == `HackToolsFormal || m.getRoot == `HackToolsFormal
 
+private def isAuditedModule (m : Name) : Bool :=
+  isProjectModule m || m == `HackCpuFormal || m.getRoot == `HackCpuFormal
+
 private def isProjectDecl (env : Environment) (name : Name) : Bool :=
   match env.getModuleIdxFor? name with
   | some idx =>
@@ -16,7 +19,16 @@ private def isProjectDecl (env : Environment) (name : Name) : Bool :=
     | some modName => isProjectModule modName
     | none => false
   | none =>
-    -- Declaration defined in the current module (`HackToolsFormal.Audit`)
+    -- Declaration defined in the current module (`Audit`)
+    true
+
+private def isAuditedDecl (env : Environment) (name : Name) : Bool :=
+  match env.getModuleIdxFor? name with
+  | some idx =>
+    match env.header.moduleNames[idx.toNat]? with
+    | some modName => isAuditedModule modName
+    | none => false
+  | none =>
     true
 
 /--
@@ -51,9 +63,9 @@ private def isStdAxiom (ax : Name) : Bool :=
   ax == ``Quot.sound
 
 /--
-Transitively inspect every project-module constant reachable from `e` and return `true`
-if any such constant uses `@[implemented_by]`, `@[extern]`, `unsafe`/`partial`, or is
-not a regular definition/theorem (e.g. `opaque` or `axiom`).
+Transitively inspect every project and vendor (`HackToolsFormal` / `HackCpuFormal`) constant
+reachable from `e` and return `true` if any such constant uses `@[implemented_by]`, `@[extern]`,
+`unsafe`/`partial`, or is not a safe definition, theorem, or inductive/constructor/recursor.
 Closes the `@[implemented_by]` bypass against `Lean.Meta.evalExpr`.
 -/
 private partial def hasUntrustedProjectDeps (env : Environment) (e : Expr)
@@ -63,7 +75,7 @@ private partial def hasUntrustedProjectDeps (env : Environment) (e : Expr)
     if vis.contains c then
       continue
     vis := vis.insert c
-    if isProjectDecl env c then
+    if isAuditedDecl env c then
       if (Lean.Compiler.getImplementedBy? env c).isSome then
         return (true, vis)
       if isExtern env c then
@@ -81,20 +93,20 @@ private partial def hasUntrustedProjectDeps (env : Environment) (e : Expr)
         vis := vis'
         if bad then
           return (true, vis)
+      | some (.inductInfo _) | some (.ctorInfo _) | some (.recInfo _) =>
+        continue
       | _ =>
         return (true, vis)
   return (false, vis)
 
-/-- Resolve `(pkgDir, formalDir, repoRoot)` from `Audit.lean`'s canonical real path
-    so both `lake build` (absolute path) and `lake env lean HackToolsFormal/Audit.lean`
-    (relative path) work independent of working directory. -/
+/-- Resolve `(pkgDir, formalDir, repoRoot)` from `formal/Audit.lean`'s canonical real path
+    so `lake env lean -DwarningAsError=true Audit.lean` works independent of working directory. -/
 private def resolveAuditPaths : CoreM (System.FilePath × System.FilePath × System.FilePath) := do
   let rawPath := System.FilePath.mk (← getFileName)
   let auditFile ← IO.FS.realPath rawPath
-  let some pkgDir := auditFile.parent
-    | throwError s!"[audit] Could not determine parent directory of {auditFile}"
-  let some formalDir := pkgDir.parent
-    | throwError s!"[audit] Could not determine formal/ directory from {pkgDir}"
+  let some formalDir := auditFile.parent
+    | throwError s!"[audit] Could not determine formal/ directory from {auditFile}"
+  let pkgDir := formalDir / "HackToolsFormal"
   let some repoRoot := formalDir.parent
     | throwError s!"[audit] Could not determine repository root from {formalDir}"
   return (pkgDir, formalDir, repoRoot)
@@ -129,7 +141,7 @@ private def pathToModuleName (formalDir : System.FilePath) (filePath : System.Fi
   for f in allFiles do
     if f.extension == some "lean" then
       if let some modName := pathToModuleName formalDir f then
-        if modName != `HackToolsFormal.Audit && !importedMods.contains modName then
+        if !importedMods.contains modName then
           unimported := unimported.push modName
   if !unimported.isEmpty then
     let msg := String.intercalate "\n  " (unimported.toList.map toString)

@@ -143,8 +143,12 @@ uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/has
 
 # --- Lean 4 Formal Verification & Model-Implementation Differential Tests ---
+formal-audit:
+	cd formal && lake env lean -DwarningAsError=true Audit.lean
+
 formal-build:
 	cd formal && lake build
+	$(MAKE) formal-audit
 
 formal-gen: formal-build
 	./formal/.lake/build/bin/gen-vectors build_formal all
@@ -170,4 +174,4 @@ clean:
 
 .PHONY: all has test test-all coverage coverage-all sanitize format format-check format-all format-check-all lint lint-all install uninstall clean \
         m2h-sync m2h-test m2h-coverage m2h-typecheck m2h-lint m2h-format m2h-format-check m2h-mutation e2e-test install-msp430-gcc \
-        formal-build formal-gen test-formal-has test-formal-m2h test-formal
+        formal-build formal-audit formal-gen test-formal-has test-formal-m2h test-formal

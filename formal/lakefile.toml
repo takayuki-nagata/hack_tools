@@ -1,6 +1,6 @@
 name = "HackToolsFormal"
 version = "0.1.0"
-defaultTargets = ["HackToolsFormal", "HackToolsFormal.Audit", "gen-vectors"]
+defaultTargets = ["HackToolsFormal", "gen-vectors"]
 moreLeanArgs = ["-DwarningAsError=true"]
 
 [[require]]

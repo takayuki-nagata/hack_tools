@@ -354,6 +354,233 @@ theorem pass2InstrGo_preserves_and_bounds (varAddr varAddr' : Nat) (tbl tbl' : S
             exact symLookup_symAdd_of_not_contains tbl sym k (BitVec.ofNat 15 varAddr) v hnot hk
           · simp [hvar] at h
 
+/-- Element-wise correspondence between parsed `Command`s and resolved `Hack.Instr`s
+    produced by Pass 2 under the final symbol table `tbl'`. -/
+inductive Pass2CmdsMatch (tbl' : SymTable) : List Command → List Instr → Prop where
+  | nil : Pass2CmdsMatch tbl' [] []
+  | lCmd (sym : String) {cmds : List Command} {instrs : List Instr} :
+      Pass2CmdsMatch tbl' cmds instrs →
+      Pass2CmdsMatch tbl' (.lCmd sym :: cmds) instrs
+  | aCmdNum (sym : String) (val : Nat) (inst : Instr) {cmds : List Command} {instrs : List Instr} :
+      isNumericValue sym = true →
+      parseDecimalNat sym = some val →
+      encodeAInstr val = some inst →
+      Pass2CmdsMatch tbl' cmds instrs →
+      Pass2CmdsMatch tbl' (.aCmd sym :: cmds) (inst :: instrs)
+  | aCmdSym (sym : String) (addr : BitVec 15) {cmds : List Command} {instrs : List Instr} :
+      isNumericValue sym = false →
+      symLookup tbl' sym = some addr →
+      Pass2CmdsMatch tbl' cmds instrs →
+      Pass2CmdsMatch tbl' (.aCmd sym :: cmds) (.a addr :: instrs)
+  | cCmd (d c j : String) (inst : Instr) {cmds : List Command} {instrs : List Instr} :
+      encodeCInstr d c j = some inst →
+      Pass2CmdsMatch tbl' cmds instrs →
+      Pass2CmdsMatch tbl' (.cCmd d c j :: cmds) (inst :: instrs)
+
+/-- **Pass 2 Command-to-Instruction Soundness (`pass2InstrGo_sound`)**:
+    When `pass2InstrGo varAddr tbl acc cmds = some (out, tbl', varAddr')` with `varAddr ≤ 16384`,
+    `out` equals `acc.reverse ++ emitted` where every command in `cmds` maps element-wise to its
+    exact resolved instruction in `emitted` under `tbl'`. -/
+theorem pass2InstrGo_sound (varAddr varAddr' : Nat) (tbl tbl' : SymTable)
+    (acc out : List Instr) (cmds : List Command)
+    (h : pass2InstrGo varAddr tbl acc cmds = some (out, tbl', varAddr'))
+    (hle : varAddr ≤ 16384) :
+    ∃ emitted, out = acc.reverse ++ emitted ∧ Pass2CmdsMatch tbl' cmds emitted := by
+  induction cmds generalizing varAddr tbl acc with
+  | nil =>
+    simp only [pass2InstrGo, Option.some.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨rfl, _, _⟩
+    exact ⟨[], by simp, .nil⟩
+  | cons cmd rest ih =>
+    cases cmd with
+    | lCmd sym =>
+      simp only [pass2InstrGo] at h
+      rcases ih varAddr tbl acc h hle with ⟨emitted, hout, hm⟩
+      exact ⟨emitted, hout, .lCmd sym hm⟩
+    | cCmd d c j =>
+      simp only [pass2InstrGo] at h
+      cases henc : encodeCInstr d c j with
+      | none => simp [henc] at h
+      | some inst =>
+        simp only [henc] at h
+        rcases ih varAddr tbl (inst :: acc) h hle with ⟨emitted, hout, hm⟩
+        refine ⟨inst :: emitted, ?_, .cCmd d c j inst henc hm⟩
+        simpa [List.reverse_cons, List.append_assoc] using hout
+    | aCmd sym =>
+      simp only [pass2InstrGo] at h
+      cases hnum : isNumericValue sym with
+      | true =>
+        simp only [hnum, ↓reduceIte] at h
+        cases hdec : parseDecimalNat sym with
+        | none => simp [hdec] at h
+        | some val =>
+          simp only [hdec] at h
+          cases henc : encodeAInstr val with
+          | none => simp [henc] at h
+          | some inst =>
+            simp only [henc] at h
+            rcases ih varAddr tbl (inst :: acc) h hle with ⟨emitted, hout, hm⟩
+            refine ⟨inst :: emitted, ?_, .aCmdNum sym val inst hnum hdec henc hm⟩
+            simpa [List.reverse_cons, List.append_assoc] using hout
+      | false =>
+        simp only [hnum, Bool.false_eq_true, ↓reduceIte] at h
+        cases hlook : symLookup tbl sym with
+        | some addr =>
+          simp only [hlook] at h
+          have ⟨_, _, hpres⟩ := pass2InstrGo_preserves_and_bounds varAddr varAddr' tbl tbl'
+            (.a addr :: acc) out rest h hle
+          rcases ih varAddr tbl (.a addr :: acc) h hle with ⟨emitted, hout, hm⟩
+          refine ⟨.a addr :: emitted, ?_, .aCmdSym sym addr hnum (hpres sym addr hlook) hm⟩
+          simpa [List.reverse_cons, List.append_assoc] using hout
+        | none =>
+          simp only [hlook] at h
+          by_cases hvar : isValidSymbolName sym && decide (varAddr < 16384)
+          · simp only [hvar, ↓reduceIte] at h
+            have hlt : varAddr < 16384 := by
+              revert hvar
+              cases isValidSymbolName sym <;> cases hdec : decide (varAddr < 16384) <;> simp_all
+            have ⟨_, _, hpres⟩ := pass2InstrGo_preserves_and_bounds (varAddr + 1) varAddr'
+              (symAdd tbl sym (BitVec.ofNat 15 varAddr)) tbl'
+              (.a (BitVec.ofNat 15 varAddr) :: acc) out rest h (by omega)
+            have hsym' : symLookup tbl' sym = some (BitVec.ofNat 15 varAddr) :=
+              hpres sym (BitVec.ofNat 15 varAddr) (symLookup_symAdd_self tbl sym _)
+            rcases ih (varAddr + 1) (symAdd tbl sym (BitVec.ofNat 15 varAddr))
+              (.a (BitVec.ofNat 15 varAddr) :: acc) h (by omega) with ⟨emitted, hout, hm⟩
+            refine ⟨.a (BitVec.ofNat 15 varAddr) :: emitted, ?_, .aCmdSym sym _ hnum hsym' hm⟩
+            simpa [List.reverse_cons, List.append_assoc] using hout
+          · simp [hvar] at h
+
+/-- Top-level Pass 2 Command Soundness: every command in `cmds` corresponds element-wise
+    to its resolved instruction in `out` under the final symbol table `tbl'`. -/
+theorem pass2_cmds_sound (cmds : List Command) (tbl tbl' : SymTable)
+    (out : List Instr) (varAddr' : Nat)
+    (h : pass2InstrGo 16 tbl [] cmds = some (out, tbl', varAddr')) :
+    Pass2CmdsMatch tbl' cmds out := by
+  rcases pass2InstrGo_sound 16 varAddr' tbl tbl' [] out cmds h (by decide) with ⟨emitted, hout, hm⟩
+  simp only [List.reverse_nil, List.nil_append] at hout
+  subst hout
+  exact hm
+
+/-- **Pass 2 Variable Allocation Distinctness & Range Invariant**:
+    Every variable newly allocated by `pass2InstrGo` (absent from `tbl`, present in `tbl'`)
+    receives an address in `[varAddr, varAddr')`, and distinct newly allocated variables
+    receive strictly distinct RAM addresses. -/
+theorem pass2InstrGo_var_alloc_distinct (varAddr varAddr' : Nat) (tbl tbl' : SymTable)
+    (acc out : List Instr) (cmds : List Command)
+    (h : pass2InstrGo varAddr tbl acc cmds = some (out, tbl', varAddr'))
+    (hle : varAddr ≤ 16384) :
+    (∀ k addr, symLookup tbl k = none → symLookup tbl' k = some addr →
+      varAddr ≤ addr.toNat ∧ addr.toNat < varAddr') ∧
+    (∀ k1 k2 a1 a2, k1 ≠ k2 →
+      symLookup tbl k1 = none → symLookup tbl k2 = none →
+      symLookup tbl' k1 = some a1 → symLookup tbl' k2 = some a2 →
+      a1 ≠ a2) := by
+  induction cmds generalizing varAddr tbl acc with
+  | nil =>
+    simp only [pass2InstrGo, Option.some.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨_, rfl, rfl⟩
+    exact ⟨fun k _ h1 h2 => by simp [h1] at h2, fun k1 _ _ _ _ h1 _ h3 _ => by simp [h1] at h3⟩
+  | cons cmd rest ih =>
+    cases cmd with
+    | lCmd _ =>
+      simp only [pass2InstrGo] at h
+      exact ih varAddr tbl acc h hle
+    | cCmd d c j =>
+      simp only [pass2InstrGo] at h
+      split at h
+      · exact ih varAddr tbl _ h hle
+      · cases h
+    | aCmd sym =>
+      simp only [pass2InstrGo] at h
+      split at h
+      · split at h
+        · split at h
+          · exact ih varAddr tbl _ h hle
+          · cases h
+        · cases h
+      · cases hlook : symLookup tbl sym with
+        | some addr =>
+          rw [hlook] at h
+          exact ih varAddr tbl _ h hle
+        | none =>
+          rw [hlook] at h
+          by_cases hvar : isValidSymbolName sym && decide (varAddr < 16384)
+          · simp only [hvar, ↓reduceIte] at h
+            have hlt : varAddr < 16384 := by
+              revert hvar
+              cases isValidSymbolName sym <;> cases hdec : decide (varAddr < 16384) <;> simp_all
+            have hbounds := pass2InstrGo_preserves_and_bounds (varAddr + 1) varAddr'
+              (symAdd tbl sym (BitVec.ofNat 15 varAddr)) tbl' _ out rest h (by omega)
+            have ⟨hRange, hDist⟩ := ih (varAddr + 1) (symAdd tbl sym (BitVec.ofNat 15 varAddr)) _ h (by omega)
+            have hsym' : symLookup tbl' sym = some (BitVec.ofNat 15 varAddr) :=
+              hbounds.2.2 sym (BitVec.ofNat 15 varAddr) (symLookup_symAdd_self tbl sym _)
+            have haddr_toNat : (BitVec.ofNat 15 varAddr).toNat = varAddr := by
+              simp only [BitVec.toNat_ofNat]
+              omega
+            refine ⟨?_, ?_⟩
+            · intro k addr hk_none hk_some
+              by_cases hks : k = sym
+              · subst hks
+                rw [hsym'] at hk_some
+                injection hk_some with heq
+                subst heq
+                omega
+              · have hk1 : symLookup (symAdd tbl sym (BitVec.ofNat 15 varAddr)) k = none := by
+                  rw [symLookup_symAdd_ne tbl sym k _ (Ne.symm hks), hk_none]
+                have ⟨hlo, hhi⟩ := hRange k addr hk1 hk_some
+                omega
+            · intro k1 k2 a1 a2 hne hk1 hk2 ha1 ha2
+              by_cases h1s : k1 = sym
+              · subst h1s
+                rw [hsym'] at ha1
+                injection ha1 with heq1
+                subst heq1
+                have hk2' : symLookup (symAdd tbl k1 (BitVec.ofNat 15 varAddr)) k2 = none := by
+                  rw [symLookup_symAdd_ne tbl k1 k2 _ hne, hk2]
+                have ⟨hlo, _⟩ := hRange k2 a2 hk2' ha2
+                intro heq
+                have htn := congrArg BitVec.toNat heq
+                omega
+              · by_cases h2s : k2 = sym
+                · subst h2s
+                  rw [hsym'] at ha2
+                  injection ha2 with heq2
+                  subst heq2
+                  have hk1' : symLookup (symAdd tbl k2 (BitVec.ofNat 15 varAddr)) k1 = none := by
+                    rw [symLookup_symAdd_ne tbl k2 k1 _ (Ne.symm hne), hk1]
+                  have ⟨hlo, _⟩ := hRange k1 a1 hk1' ha1
+                  intro heq
+                  have htn := congrArg BitVec.toNat heq
+                  omega
+                · have hk1' : symLookup (symAdd tbl sym (BitVec.ofNat 15 varAddr)) k1 = none := by
+                    rw [symLookup_symAdd_ne tbl sym k1 _ (Ne.symm h1s), hk1]
+                  have hk2' : symLookup (symAdd tbl sym (BitVec.ofNat 15 varAddr)) k2 = none := by
+                    rw [symLookup_symAdd_ne tbl sym k2 _ (Ne.symm h2s), hk2]
+                  exact hDist k1 k2 a1 a2 hne hk1' hk2' ha1 ha2
+          · simp [hvar] at h
+
+/-- **Top-Level Pass 2 Variable Non-Collision Theorem**:
+    Starting from any Pass 1 symbol table `tbl`, every variable newly allocated in Pass 2
+    receives a RAM address in `[16, 16384)` (disjoint from predefined `R0..R15`/`SP..THAT`
+    in `0..15` and `SCREEN`/`KBD` in `≥ 16384`), distinct variables receive distinct addresses,
+    and no predefined symbol or Pass 1 label binding in `tbl` is ever overwritten. -/
+theorem pass2_vars_distinct_and_disjoint (cmds : List Command) (tbl tbl' : SymTable)
+    (out : List Instr) (varAddr' : Nat)
+    (h : pass2InstrGo 16 tbl [] cmds = some (out, tbl', varAddr')) :
+    (∀ k v, symLookup tbl k = some v → symLookup tbl' k = some v) ∧
+    (∀ k addr, symLookup tbl k = none → symLookup tbl' k = some addr →
+      16 ≤ addr.toNat ∧ addr.toNat < 16384) ∧
+    (∀ k1 k2 a1 a2, k1 ≠ k2 →
+      symLookup tbl k1 = none → symLookup tbl k2 = none →
+      symLookup tbl' k1 = some a1 → symLookup tbl' k2 = some a2 →
+      a1 ≠ a2) := by
+  have ⟨_, hle, hpres⟩ := pass2InstrGo_preserves_and_bounds 16 varAddr' tbl tbl' [] out cmds h (by decide)
+  have ⟨hRange, hDist⟩ := pass2InstrGo_var_alloc_distinct 16 varAddr' tbl tbl' [] out cmds h (by decide)
+  refine ⟨hpres, ?_, hDist⟩
+  intro k addr hk_none hk_some
+  have ⟨hlo, hhi⟩ := hRange k addr hk_none hk_some
+  omega
+
 /-! ### Assembled Binary Validity, Length, and Formatter Roundtrip Theorems -/
 
 /-- Count of ROM-emitting instructions (A and C commands; labels emit 0 words). -/

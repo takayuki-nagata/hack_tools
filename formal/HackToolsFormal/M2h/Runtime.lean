@@ -163,7 +163,8 @@ def epilogSymbols : List String :=
   [ "__mspabi_func_epilog_1", "__mspabi_func_epilog_2", "__mspabi_func_epilog_3"
   , "__mspabi_func_epilog_4", "__mspabi_func_epilog_5", "__mspabi_func_epilog_6"
   , "__mspabi_func_epilog_7" ]
-def shiftSymbols : List String := ["__m2h_rrc", "__m2h_rra", "__m2h_rra_b"]
+def shiftSymbols : List String := ["__m2h_rrc", "__m2h_rra"]
+def rraBSymbols : List String := ["__m2h_rra_b"]
 def sllSymbols : List String := ["__mspabi_slli", "__ashlhi3"]
 
 /-- Pure specification of which runtime routine groups are linked for a symbol set. -/
@@ -172,8 +173,9 @@ def requiredRuntimeGroups (used : List String) : List String :=
   let g2 := if divSymbols.any (fun s => used.contains s) then ["div"] else []
   let g3 := if epilogSymbols.any (fun s => used.contains s) then ["epilog"] else []
   let g4 := if shiftSymbols.any (fun s => used.contains s) then ["shift"] else []
-  let g5 := if sllSymbols.any (fun s => used.contains s) then ["sll"] else []
-  g1 ++ g2 ++ g3 ++ g4 ++ g5
+  let g5 := if rraBSymbols.any (fun s => used.contains s) then ["rra_b"] else []
+  let g6 := if sllSymbols.any (fun s => used.contains s) then ["sll"] else []
+  g1 ++ g2 ++ g3 ++ g4 ++ g5 ++ g6
 
 /-! ### 16-bit Software Arithmetic Algorithms (`libm2h`) -/
 

@@ -348,8 +348,8 @@ def genM2hRuntimeVectors : List String := Id.run do
 
   let reqSets : List (List String) :=
     [ [], ["main", "foo"], ["__mspabi_mpyi"], ["__divhi3"],
-      ["__mspabi_func_epilog_3"], ["__m2h_rra"], ["__ashlhi3"],
-      ["__mulhi3", "__umodhi3", "__mspabi_func_epilog_1", "__m2h_rrc", "__mspabi_slli"] ]
+      ["__mspabi_func_epilog_3"], ["__m2h_rra"], ["__m2h_rra_b"], ["__ashlhi3"],
+      ["__mulhi3", "__umodhi3", "__mspabi_func_epilog_1", "__m2h_rrc", "__m2h_rra_b", "__mspabi_slli"] ]
   for rs in reqSets do
     let groups := requiredRuntimeGroups rs
     out := out ++ [s!"REQ|{String.intercalate "," rs}|{String.intercalate "," groups}"]

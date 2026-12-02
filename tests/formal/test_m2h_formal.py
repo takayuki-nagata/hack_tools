@@ -25,6 +25,7 @@ from m2h.parser import (
 from m2h.runtime import (
     generate_div_routines,
     generate_mpy_routine,
+    generate_rra_b_routine,
     generate_shift_routines,
     generate_sll_routine,
     get_required_runtime_routines,
@@ -308,8 +309,8 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
     remi_rom = _build_routine_rom("__mspabi_remi", generate_div_routines(), tmp_path)
     sll_rom = _build_routine_rom("__mspabi_slli", generate_sll_routine(), tmp_path)
 
-    # For rrc/rra, pass input via R12 -> __M2H_LIB_IN and read __M2H_LIB_RES -> R12
-    def _build_shift_rom(entry: str) -> list[int]:
+    # For rrc/rra/rra.b, pass input via R12 -> __M2H_LIB_IN and read __M2H_LIB_RES -> R12
+    def _build_shift_rom(entry: str, routine_lines: list[str]) -> list[int]:
         harness = [
             "@16384",
             "D=A",
@@ -336,12 +337,12 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
             "(__HALT)",
             "@__HALT",
             "0;JMP",
-        ] + generate_shift_routines()
+        ] + routine_lines
         return _assemble_hack(harness, tmp_path)
 
-    rrc_rom = _build_shift_rom("__m2h_rrc")
-    rra_rom = _build_shift_rom("__m2h_rra")
-    rra8_rom = _build_shift_rom("__m2h_rra_b")
+    rrc_rom = _build_shift_rom("__m2h_rrc", generate_shift_routines())
+    rra_rom = _build_shift_rom("__m2h_rra", generate_shift_routines())
+    rra8_rom = _build_shift_rom("__m2h_rra_b", generate_rra_b_routine())
 
     checked = 0
     for line in lines:
@@ -361,6 +362,8 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
                 got_groups.append("epilog")
             if "(__m2h_rrc)" in routine_lines:
                 got_groups.append("shift")
+            if "(__m2h_rra_b)" in routine_lines:
+                got_groups.append("rra_b")
             if "(__mspabi_slli)" in routine_lines:
                 got_groups.append("sll")
             assert got_groups == exp_groups, f"REQ {syms}"

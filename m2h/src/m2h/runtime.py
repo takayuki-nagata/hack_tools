@@ -24,6 +24,9 @@ EPILOG_SYMBOLS = {f"__mspabi_func_epilog_{i}" for i in range(1, 8)}
 SHIFT_SYMBOLS = {
     "__m2h_rrc",
     "__m2h_rra",
+}
+
+RRA_B_SYMBOLS = {
     "__m2h_rra_b",
 }
 
@@ -410,7 +413,7 @@ def generate_epilog_routines() -> list[str]:
 
 
 def generate_shift_routines() -> list[str]:
-    """Generate 1-bit right shift helper routines (rrc, rra, and rra.b)."""
+    """Generate 16-bit 1-bit right shift helper routines (rrc and rra)."""
     return [
         "// === Runtime Library: Right Shift Helpers ===",
         "(__m2h_rrc)",
@@ -504,7 +507,13 @@ def generate_shift_routines() -> list[str]:
         "M=M+1",
         "A=D",
         "0;JMP",
-        "",
+    ]
+
+
+def generate_rra_b_routine() -> list[str]:
+    """Generate 8-bit arithmetic right shift helper routine (__m2h_rra_b)."""
+    return [
+        "// === Runtime Library: 8-bit Arithmetic Right Shift (__m2h_rra_b) ===",
         "(__m2h_rra_b)",
         "@__M2H_LIB_IN",
         "D=M",
@@ -610,6 +619,9 @@ def get_required_runtime_routines(symbols_used: set[str]) -> list[str]:
         lines.append("")
     if any(sym in symbols_used for sym in SHIFT_SYMBOLS):
         lines.extend(generate_shift_routines())
+        lines.append("")
+    if any(sym in symbols_used for sym in RRA_B_SYMBOLS):
+        lines.extend(generate_rra_b_routine())
         lines.append("")
     if any(sym in symbols_used for sym in SLL_SYMBOLS):
         lines.extend(generate_sll_routine())

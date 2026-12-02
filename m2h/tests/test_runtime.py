@@ -7,6 +7,7 @@ from m2h.runtime import (
     generate_div_routines,
     generate_epilog_routines,
     generate_mpy_routine,
+    generate_rra_b_routine,
     generate_shift_routines,
     generate_sll_routine,
     get_required_runtime_routines,
@@ -46,8 +47,15 @@ def test_generate_shift_routines() -> None:
     lines = generate_shift_routines()
     assert "(__m2h_rrc)" in lines
     assert "(__m2h_rra)" in lines
-    assert "(__m2h_rra_b)" in lines
+    assert "(__m2h_rra_b)" not in lines
     assert "@__M2H_LIB_RES" in lines
+
+
+def test_generate_rra_b_routine() -> None:
+    lines = generate_rra_b_routine()
+    assert "(__m2h_rra_b)" in lines
+    assert "(__m2h_rrc)" not in lines
+    assert "@128" in lines
 
 
 def test_generate_sll_routine() -> None:
@@ -84,6 +92,14 @@ def test_get_required_runtime_routines_epilog() -> None:
 def test_get_required_runtime_routines_shift() -> None:
     routines = get_required_runtime_routines({"__m2h_rra"})
     assert any("(__m2h_rra)" in line for line in routines)
+    assert not any("(__m2h_rra_b)" in line for line in routines)
+    assert not any("(__mspabi_mpyi)" in line for line in routines)
+
+
+def test_get_required_runtime_routines_rra_b() -> None:
+    routines = get_required_runtime_routines({"__m2h_rra_b"})
+    assert any("(__m2h_rra_b)" in line for line in routines)
+    assert not any("(__m2h_rra)" in line for line in routines)
     assert not any("(__mspabi_mpyi)" in line for line in routines)
 
 

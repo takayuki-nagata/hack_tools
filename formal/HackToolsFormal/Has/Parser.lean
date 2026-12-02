@@ -242,4 +242,186 @@ theorem parseCleanCommand_lCmd_roundtrip (sym : String)
   rw [hlist]
   simp [splitOnce_append_sep sym.toList [] ')' hno, hemp, hge]
 
+/-! ### Decimal `Nat` Formatting and Parsing Roundtrip (`@n` for `n < 32768`) -/
+
+private theorem digitChar_isAsciiDigit (d : Nat) (hd : d < 10) :
+    isAsciiDigit (Nat.digitChar d) = true ∧
+    (Nat.digitChar d).toNat - '0'.toNat = d ∧
+    Nat.digitChar d ≠ '/' ∧
+    isAsciiSpace (Nat.digitChar d) = false := by
+  match d, hd with
+  | 0, _ => decide
+  | 1, _ => decide
+  | 2, _ => decide
+  | 3, _ => decide
+  | 4, _ => decide
+  | 5, _ => decide
+  | 6, _ => decide
+  | 7, _ => decide
+  | 8, _ => decide
+  | 9, _ => decide
+  | _ + 10, hd => omega
+
+private theorem toDigitsCore_spec (fuel n : Nat) (ds : List Char)
+    (hfuel : n < fuel)
+    (hds_digit : ds.all isAsciiDigit = true)
+    (hds_slash : ∀ c ∈ ds, c ≠ '/')
+    (hds_space : ∀ c ∈ ds, isAsciiSpace c = false) :
+    let out := Nat.toDigitsCore 10 fuel n ds
+    out.all isAsciiDigit = true ∧
+    out ≠ [] ∧
+    (∀ c ∈ out, c ≠ '/') ∧
+    (∀ c ∈ out, isAsciiSpace c = false) ∧
+    out.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0 =
+      ds.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) n := by
+  induction fuel generalizing n ds with
+  | zero => omega
+  | succ f ih =>
+    unfold Nat.toDigitsCore
+    dsimp only []
+    have hmod : n % 10 < 10 := Nat.mod_lt n (by decide)
+    have ⟨hdig, hval, hnslash, hnspace⟩ := digitChar_isAsciiDigit (n % 10) hmod
+    have hds'_digit : (Nat.digitChar (n % 10) :: ds).all isAsciiDigit = true := by
+      simp [hdig, hds_digit]
+    have hds'_slash : ∀ c ∈ Nat.digitChar (n % 10) :: ds, c ≠ '/' := by
+      intro c hc
+      rcases List.mem_cons.mp hc with rfl | hmem
+      · exact hnslash
+      · exact hds_slash c hmem
+    have hds'_space : ∀ c ∈ Nat.digitChar (n % 10) :: ds, isAsciiSpace c = false := by
+      intro c hc
+      rcases List.mem_cons.mp hc with rfl | hmem
+      · exact hnspace
+      · exact hds_space c hmem
+    by_cases hdiv : n / 10 = 0
+    · simp only [hdiv, ↓reduceIte]
+      have hn_eq : n = n % 10 := by omega
+      refine ⟨hds'_digit, List.cons_ne_nil _ _, hds'_slash, hds'_space, ?_⟩
+      simp only [List.foldl_cons, Nat.zero_mul, Nat.zero_add, hval]
+      rw [← hn_eq]
+    · simp only [hdiv, ↓reduceIte]
+      have hlt : n / 10 < f := by omega
+      have hrec := ih (n / 10) (Nat.digitChar (n % 10) :: ds) hlt hds'_digit hds'_slash hds'_space
+      rcases hrec with ⟨h1, h2, h3, h4, h5⟩
+      refine ⟨h1, h2, h3, h4, ?_⟩
+      rw [h5]
+      simp only [List.foldl_cons, hval]
+      have hrecon : n / 10 * 10 + n % 10 = n := by omega
+      rw [hrecon]
+
+private theorem toDigitsCore_length_le (fuel n : Nat) (ds : List Char) :
+    (Nat.toDigitsCore 10 fuel n ds).length ≤ fuel + ds.length := by
+  induction fuel generalizing n ds with
+  | zero => simp [Nat.toDigitsCore]
+  | succ f ih =>
+    unfold Nat.toDigitsCore
+    dsimp only []
+    split
+    · simp; omega
+    · have h := ih (n / 10) (Nat.digitChar (n % 10) :: ds)
+      simp only [List.length_cons] at h
+      omega
+
+private theorem toDigitsCore_eq_of_fuel (f1 f2 n : Nat) (ds : List Char)
+    (h1 : n < 10 ^ f1) (h2 : n < 10 ^ f2) (hf1 : f1 > 0) (hf2 : f2 > 0) :
+    Nat.toDigitsCore 10 f1 n ds = Nat.toDigitsCore 10 f2 n ds := by
+  induction f1 generalizing f2 n ds with
+  | zero => omega
+  | succ k1 ih =>
+    cases f2 with
+    | zero => omega
+    | succ k2 =>
+      unfold Nat.toDigitsCore
+      dsimp only []
+      by_cases hdiv : n / 10 = 0
+      · simp [hdiv]
+      · simp only [hdiv, ↓reduceIte]
+        cases k1 with
+        | zero => simp at h1; omega
+        | succ k1' =>
+          cases k2 with
+          | zero => simp at h2; omega
+          | succ k2' =>
+            have h1' : n / 10 < 10 ^ (k1' + 1) := by
+              rw [Nat.pow_succ] at h1; omega
+            have h2' : n / 10 < 10 ^ (k2' + 1) := by
+              rw [Nat.pow_succ] at h2; omega
+            exact ih (k2' + 1) (n / 10) (Nat.digitChar (n % 10) :: ds) h1' h2'
+              (Nat.zero_lt_succ _) (Nat.zero_lt_succ _)
+
+private theorem stripCommentChars_of_no_slash (cs : List Char) (h : ∀ c ∈ cs, c ≠ '/') :
+    stripCommentChars cs = cs := by
+  induction cs with
+  | nil => rfl
+  | cons c rest ih =>
+    have hc : c ≠ '/' := h c List.mem_cons_self
+    have hrest := ih (fun x hx => h x (List.mem_cons_of_mem c hx))
+    cases rest with
+    | nil => simp [stripCommentChars]
+    | cons c2 rest2 =>
+      have hstep : stripCommentChars (c :: c2 :: rest2) = c :: stripCommentChars (c2 :: rest2) := by
+        cases c <;> simp_all [stripCommentChars]
+      rw [hstep, hrest]
+
+/-- Complete decimal roundtrip for any 15-bit Hack immediate `n < 32768`:
+    formatting `@(toString n)` cleans to itself, parses as `.aCmd (toString n)`,
+    satisfies `isNumericValue`, and parses back via `parseDecimalNat` to `some n`. -/
+theorem parseDecimalNat_toString (n : Nat) (hn : n < 32768) :
+    cleanLine ("@" ++ toString n) = "@" ++ toString n ∧
+    parseCleanCommand ("@" ++ toString n) = some (.aCmd (toString n)) ∧
+    isNumericValue (toString n) = true ∧
+    parseDecimalNat (toString n) = some n := by
+  have hstr : (toString n).toList = Nat.toDigitsCore 10 (n + 1) n [] := by
+    change (Nat.repr n).toList = _
+    simp [Nat.repr, Nat.toDigits]
+  have ⟨hdig, hne, hnslash, hnspace, hfold⟩ :=
+    toDigitsCore_spec (n + 1) n [] (Nat.lt_succ_self n) rfl
+      (fun _ hc => nomatch hc) (fun _ hc => nomatch hc)
+  have hlen5 : (Nat.toDigitsCore 10 (n + 1) n []).length ≤ 5 := by
+    have hpow : n < 10 ^ (n + 1) :=
+      Nat.lt_trans (Nat.lt_succ_self n) (Nat.lt_pow_self (by decide : 1 < 10))
+    have heq := toDigitsCore_eq_of_fuel (n + 1) 5 n [] hpow (by omega) (by omega) (by decide)
+    rw [heq]
+    simpa using toDigitsCore_length_le 5 n []
+  have hne_str : (toString n).toList ≠ [] := by rw [hstr]; exact hne
+  have hlen_str : (toString n).toList.length < 256 := by rw [hstr]; omega
+  have hemp : (toString n).isEmpty = false := by
+    have hne_s : toString n ≠ "" := by
+      intro heq
+      apply hne_str
+      simp [heq]
+    cases h : (toString n).isEmpty
+    · rfl
+    · exfalso; exact hne_s (String.isEmpty_iff.mp h)
+  have hnum : isNumericValue (toString n) = true := by
+    unfold isNumericValue
+    rw [hemp, hstr]
+    simpa using hdig
+  have hparseNat : parseDecimalNat (toString n) = some n := by
+    unfold parseDecimalNat
+    simp only [hnum, ↓reduceIte, hstr]
+    simpa using hfold
+  have hclean : cleanLine ("@" ++ toString n) = "@" ++ toString n := by
+    unfold cleanLine
+    have hlist : ("@" ++ toString n).toList = '@' :: (toString n).toList := by
+      simp [String.toList_append]
+    rw [hlist]
+    have hno_slash : ∀ c ∈ '@' :: (toString n).toList, c ≠ '/' := by
+      intro c hc
+      rcases List.mem_cons.mp hc with rfl | hmem
+      · decide
+      · rw [hstr] at hmem; exact hnslash c hmem
+    rw [stripCommentChars_of_no_slash _ hno_slash]
+    have hfilt : ( '@' :: (toString n).toList).filter (fun c => !isAsciiSpace c) =
+        '@' :: (toString n).toList := by
+      apply List.filter_eq_self.mpr
+      intro c hc
+      rcases List.mem_cons.mp hc with rfl | hmem
+      · decide
+      · rw [hstr] at hmem; simp [hnspace c hmem]
+    rw [hfilt, ← hlist, String.ofList_toList]
+  have hcmd : parseCleanCommand ("@" ++ toString n) = some (.aCmd (toString n)) :=
+    parseCleanCommand_aCmd_roundtrip (toString n) hne_str hlen_str
+  exact ⟨hclean, hcmd, hnum, hparseNat⟩
+
 end HackToolsFormal.Has

@@ -608,12 +608,19 @@ theorem cmp_eq_ne_jn_sound (dst src : BitVec 16) :
     - If `w = 0x8000#16` (`-32768`), `~~~(0#1 ++ 32767#15) = 0x8000#16`.
     - If `w.msb = true` and `w ≠ 0x8000#16`, `(-w).toNat < 32768` and `-(0#1 ++ BitVec.ofNat 15 (-w).toNat) = w`. -/
 theorem emitImm16_algebraic_sound (w : BitVec 16) :
-    (w.msb = false → (0#1 ++ (w.truncate 15)) = w) ∧
+    (w.msb = false → w.toNat < 32768 ∧ (0#1 ++ (w.truncate 15)) = w) ∧
     (~~~(0#1 ++ (32767#15)) = 0x8000#16) ∧
-    (w.msb = true → w ≠ 0x8000#16 → (-w).msb = false ∧ -(0#1 ++ ((-w).truncate 15)) = w) := by
-  refine ⟨by intro h; bv_decide, by bv_decide, ?_⟩
+    (w.msb = true → w ≠ 0x8000#16 →
+      (-w).msb = false ∧ (-w).toNat < 32768 ∧ -(0#1 ++ ((-w).truncate 15)) = w) := by
+  have hlt : ∀ x : BitVec 16, x.msb = false → x.toNat < 32768 := by
+    intro x hx
+    rw [BitVec.msb_eq_decide] at hx
+    simp only [decide_eq_false_iff_not, Nat.not_le] at hx
+    exact hx
+  refine ⟨fun h => ⟨hlt w h, by bv_decide⟩, by bv_decide, ?_⟩
   intro h1 h2
-  refine ⟨by bv_decide, by bv_decide⟩
+  have hneg : (-w).msb = false := by bv_decide
+  exact ⟨hneg, hlt (-w) hneg, by bv_decide⟩
 
 /-! ### 2. End-to-End Semantics Preservation: `M2h.emitInstr` $\to$ `Has` $\to$ `Hack.Vm` -/
 
@@ -678,6 +685,20 @@ private theorem clean_and_parse_c_lines :
     Has.parseCleanCommand "M=M+1" = some (.cCmd "M" "M+1" "") ∧
     Has.cleanLine "A=M" = "A=M" ∧
     Has.parseCleanCommand "A=M" = some (.cCmd "A" "M" "") ∧
+    Has.cleanLine "D=A" = "D=A" ∧
+    Has.parseCleanCommand "D=A" = some (.cCmd "D" "A" "") ∧
+    Has.cleanLine "D=-1" = "D=-1" ∧
+    Has.parseCleanCommand "D=-1" = some (.cCmd "D" "-1" "") ∧
+    Has.cleanLine "D=!A" = "D=!A" ∧
+    Has.parseCleanCommand "D=!A" = some (.cCmd "D" "!A" "") ∧
+    Has.cleanLine "D=-A" = "D=-A" ∧
+    Has.parseCleanCommand "D=-A" = some (.cCmd "D" "-A" "") ∧
+    Has.cleanLine "D=!M" = "D=!M" ∧
+    Has.parseCleanCommand "D=!M" = some (.cCmd "D" "!M" "") ∧
+    Has.cleanLine "D=D|M" = "D=D|M" ∧
+    Has.parseCleanCommand "D=D|M" = some (.cCmd "D" "D|M" "") ∧
+    Has.cleanLine "D=D&M" = "D=D&M" ∧
+    Has.parseCleanCommand "D=D&M" = some (.cCmd "D" "D&M" "") ∧
     Has.cleanLine "@SP" = "@SP" ∧
     Has.parseCleanCommand "@SP" = some (.aCmd "SP") := by
   decide
@@ -1036,10 +1057,407 @@ theorem emit_push_reg_preserves_semantics (src : Reg) (fullRom : Rom) (basePc : 
     · intro a ha0 hasp
       rw [updateRam_ne _ _ a _ hasp, updateRam_ne _ _ a _ ha0, updateRam_ne _ _ a _ ha0]
 
-/-! ### 3. Whole-Toolchain End-to-End Bridge: `M2h` $\to$ `Has` $\to$ `Hack.Vm` $\to$ `Unified.Machine` -/
+/-! ### 2b. Sequential Block Composition, `emitImm16`, and Comparison Sequence VM Execution -/
 
-/-- Any Hack assembly program starting with `generateCrt0 16384 entry` has `@16384` as its
-    first instruction command, which encodes to `(Instr.a 16384#15).encode` (`0x4000#16`)
+/-- **Relocatable Sequential Code Composition (`runVm_seq_compose`)**:
+    Given two contiguous Hack machine-code blocks `c1 ++ c2` loaded at `basePc`,
+    if executing `c1` for `k1` cycles advances `PC` to `basePc + c1.length` and satisfies `P1`,
+    and executing `c2` for `k2` cycles from that intermediate state satisfies `P2`,
+    then executing `c1 ++ c2` for `k1 + k2` cycles satisfies `P2` on the final state. -/
+theorem runVm_seq_compose (fullRom : Rom) (basePc k1 k2 : Nat)
+    (c1 c2 : List (BitVec 16)) (st : VmState)
+    (P1 : VmState → Prop) (P2 : VmState → VmState → Prop)
+    (hload : RomLoadedAt fullRom basePc (c1 ++ c2))
+    (h1 : RomLoadedAt fullRom basePc c1 →
+      let st1 := runVm fullRom k1 st
+      st1.cpu.pcReg = BitVec.ofNat 16 (basePc + c1.length) ∧ P1 st1)
+    (h2 : ∀ st1,
+      st1.cpu.pcReg = BitVec.ofNat 16 (basePc + c1.length) →
+      P1 st1 →
+      RomLoadedAt fullRom (basePc + c1.length) c2 →
+      P2 st1 (runVm fullRom k2 st1)) :
+    P2 (runVm fullRom k1 st) (runVm fullRom (k1 + k2) st) := by
+  have ⟨hl1, hl2⟩ := (RomLoadedAt_append fullRom basePc c1 c2).mp hload
+  have ⟨hpc1, hp1⟩ := h1 hl1
+  rw [runVm_add]
+  exact h2 (runVm fullRom k1 st) hpc1 hp1 hl2
+
+/-- Helper: assemble `[s!"@{n}", cLine]` for any `n < 32768` and valid C-instruction line. -/
+private theorem assemble_atNat_cLine (n : Nat) (hn : n < 32768)
+    (cLine dStr cStr jStr : String) (cInst : Instr)
+    (hclean : Has.cleanLine cLine = cLine)
+    (hneC : cLine.isEmpty = false)
+    (hparse : Has.parseCleanCommand cLine = some (.cCmd dStr cStr jStr))
+    (henc : Has.encodeCInstr dStr cStr jStr = some cInst) :
+    assembleEmittedBlock [s!"@{n}", cLine] =
+      some [(Instr.a (BitVec.ofNat 15 n)).encode, cInst.encode] := by
+  have ⟨hcN, hpN, hnumN, hdecN⟩ := Has.parseDecimalNat_toString n hn
+  have hneN : ("@" ++ toString n).isEmpty = false := by
+    cases h : ("@" ++ toString n).isEmpty
+    · rfl
+    · exfalso
+      have heq := congrArg String.toList (String.isEmpty_iff.mp h)
+      simp [String.toList_append] at heq
+  have hencA : Has.encodeAInstr n = some (.a (BitVec.ofNat 15 n)) := by
+    simp [Has.encodeAInstr, hn]
+  have hparse2 : Has.parseSourceLines ["@" ++ toString n, cLine] =
+      some [.aCmd (toString n), .cCmd dStr cStr jStr] := by
+    unfold Has.parseSourceLines
+    rw [parseSourceLines_go_cons]; dsimp only []; rw [hcN, hneN]
+    simp only [Bool.false_eq_true, ↓reduceIte, hpN]
+    rw [parseSourceLines_go_cons]; dsimp only []; rw [hclean, hneC]
+    simp only [Bool.false_eq_true, ↓reduceIte, hparse, parseSourceLines_go_nil]
+    rfl
+  unfold assembleEmittedBlock
+  have hstr : [s!"@{n}", cLine] = ["@" ++ toString n, cLine] := rfl
+  rw [hstr, hparse2]
+  change Has.pass2 [.aCmd (toString n), .cCmd dStr cStr jStr] Has.predefinedSymbols = _
+  unfold Has.pass2 Has.pass2Instrs
+  simp only [Has.pass2InstrGo, hnumN, ↓reduceIte, hdecN, hencA, henc]
+  rfl
+
+/-- **End-to-End `emitImm16` Execution Soundness (`runVm_emitImm16`)**:
+    For ALL $2^{16}$ constants `w : BitVec 16`, assembling `emitImm16 w` via `Has` succeeds
+    (producing 1 instruction for `-1#16`, 2 instructions otherwise), and executing `code.length`
+    cycles on `Hack.Vm` materializes exact `w` in `D`, preserves all of `RAM`, and advances
+    `PC` to `basePc + code.length`. -/
+theorem runVm_emitImm16 (w : BitVec 16) (fullRom : Rom) (basePc : Nat)
+    (st : VmState) (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc) :
+    ∃ code,
+      assembleEmittedBlock (emitImm16 w) = some code ∧
+      (RomLoadedAt fullRom basePc code →
+        let st' := runVm fullRom code.length st
+        st'.cpu.dReg = w ∧
+        st'.ram = st.ram ∧
+        st'.cpu.pcReg = BitVec.ofNat 16 (basePc + code.length)) := by
+  have hj0 : ∀ v : BitVec 16, JumpCond.null.eval v = false := fun v => jump_null v
+  have ⟨hpos, hmin, hneg⟩ := emitImm16_algebraic_sound w
+  -- Helper for 2-instruction `@v; D=op(A)` execution
+  have hrun2 : ∀ (v : BitVec 15) (op : Comp)
+      (hload : RomLoadedAt fullRom basePc [(Instr.a v).encode, (Instr.c false op { d := true } .null).encode]),
+      let st' := runVm fullRom 2 st
+      st'.cpu.dReg = op.eval st.cpu.dReg (0#1 ++ v) ∧
+      st'.ram = st.ram ∧
+      st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 2) := by
+    intro v op hload
+    rcases RomLoadedAt_head_tail _ _ _ _ hload with ⟨_, hf0, h1⟩
+    rcases RomLoadedAt_head_tail _ _ _ _ h1 with ⟨_, hf1, _⟩
+    have hs0 := stepVm_at_a fullRom st basePc v hpc hf0
+    have hs1 := stepVm_at_c fullRom (stepVm fullRom st) (basePc + 1) false op { d := true } .null
+      (by simp [hs0]) hf1
+    change (stepVm fullRom (stepVm fullRom st)).cpu.dReg = _ ∧
+           (stepVm fullRom (stepVm fullRom st)).ram = _ ∧
+           (stepVm fullRom (stepVm fullRom st)).cpu.pcReg = _
+    rw [hs1, hs0]
+    simp only [hj0, Bool.false_eq_true, ↓reduceIte, Nat.add_assoc]
+    exact ⟨trivial, trivial, trivial⟩
+  unfold emitImm16
+  by_cases h0 : w == 0#16
+  · have hw : w = 0#16 := beq_iff_eq.mp h0
+    subst hw
+    refine ⟨[(Instr.a 0#15).encode, (Instr.c false .y { d := true } .null).encode], by decide, ?_⟩
+    intro hload
+    have hr := hrun2 0#15 .y hload
+    simpa [Comp.eval] using hr
+  · simp only [h0, Bool.false_eq_true, ↓reduceIte]
+    by_cases h1 : w == 1#16
+    · have hw : w = 1#16 := beq_iff_eq.mp h1
+      subst hw
+      refine ⟨[(Instr.a 1#15).encode, (Instr.c false .y { d := true } .null).encode], by decide, ?_⟩
+      intro hload
+      have hr := hrun2 1#15 .y hload
+      simpa [Comp.eval] using hr
+    · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+      by_cases hm1 : w == -1#16
+      · have hw : w = -1#16 := beq_iff_eq.mp hm1
+        subst hw
+        refine ⟨[(Instr.c false .negOne { d := true } .null).encode], by decide, ?_⟩
+        intro hload
+        rcases RomLoadedAt_head_tail _ _ _ _ hload with ⟨_, hf0, _⟩
+        have hs0 := stepVm_at_c fullRom st basePc false .negOne { d := true } .null hpc hf0
+        change (stepVm fullRom st).cpu.dReg = _ ∧
+               (stepVm fullRom st).ram = _ ∧
+               (stepVm fullRom st).cpu.pcReg = _
+        rw [hs0]
+        simp only [Comp.eval, hj0, Bool.false_eq_true, ↓reduceIte, List.length_singleton]
+        exact ⟨trivial, trivial, trivial⟩
+      · simp only [hm1, Bool.false_eq_true, ↓reduceIte]
+        by_cases hmin_eq : w == 0x8000#16
+        · have hw : w = 0x8000#16 := beq_iff_eq.mp hmin_eq
+          subst hw
+          refine ⟨[(Instr.a 32767#15).encode, (Instr.c false .notY { d := true } .null).encode], by decide, ?_⟩
+          intro hload
+          have hr := hrun2 32767#15 .notY hload
+          simpa [Comp.eval, hmin] using hr
+        · simp only [hmin_eq, Bool.false_eq_true, ↓reduceIte]
+          have hw_ne_min : w ≠ 0x8000#16 := fun heq => hmin_eq (beq_iff_eq.mpr heq)
+          cases hmsb : w.msb with
+          | true =>
+            simp only [↓reduceIte]
+            have ⟨_, hlt, hval⟩ := hneg hmsb hw_ne_min
+            have hasm := assemble_atNat_cLine (-w).toNat hlt "D=-A" "D" "-A" ""
+              (.c false .negY { d := true } .null) (by decide) (by decide) (by decide) (by decide)
+            refine ⟨[(Instr.a (BitVec.ofNat 15 (-w).toNat)).encode,
+                     (Instr.c false .negY { d := true } .null).encode], hasm, ?_⟩
+            intro hload
+            have hr := hrun2 (BitVec.ofNat 15 (-w).toNat) .negY hload
+            have htr : BitVec.ofNat 15 (-w).toNat = (-w).truncate 15 := by
+              apply BitVec.eq_of_toNat_eq
+              simp only [BitVec.toNat_ofNat, BitVec.truncate, BitVec.toNat_setWidth]
+            dsimp only [] at hr ⊢
+            rw [htr] at hr
+            simp only [Comp.eval] at hr
+            rw [hval] at hr
+            exact hr
+          | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            have ⟨hlt, hval⟩ := hpos hmsb
+            have hasm := assemble_atNat_cLine w.toNat hlt "D=A" "D" "A" ""
+              (.c false .y { d := true } .null) (by decide) (by decide) (by decide) (by decide)
+            refine ⟨[(Instr.a (BitVec.ofNat 15 w.toNat)).encode,
+                     (Instr.c false .y { d := true } .null).encode], hasm, ?_⟩
+            intro hload
+            have hr := hrun2 (BitVec.ofNat 15 w.toNat) .y hload
+            have htr : BitVec.ofNat 15 w.toNat = w.truncate 15 := by
+              apply BitVec.eq_of_toNat_eq
+              simp only [BitVec.toNat_ofNat, BitVec.truncate, BitVec.toNat_setWidth]
+            rw [htr] at hr
+            simpa [Comp.eval, hval] using hr
+
+/-- General 14-cycle VM execution lemma shared by `emitSignedCmpEval` and `emitUnsignedCmpEval`:
+    executing `[@a1, D=!M, @a2, D=D|M, @aDiff, D=D&M, @aTmp, M=D, @a1, D=!M, @a2, D=D&M, @aTmp, D=D|M]`
+    sets `D = (~~~ram[a1] &&& ram[a2]) ||| ((~~~ram[a1] ||| ram[a2]) &&& ram[aDiff])`,
+    preserves all RAM except `aTmp`, and advances `PC` by 14. -/
+private theorem runVm_cmp_eval_14 (fullRom : Rom) (basePc : Nat)
+    (a1 a2 aDiff aTmp : BitVec 15) (st : VmState)
+    (h1ne : a1 ≠ aTmp) (h2ne : a2 ≠ aTmp)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hload : RomLoadedAt fullRom basePc
+      [ (Instr.a a1).encode
+      , (Instr.c true .notY { d := true } .null).encode
+      , (Instr.a a2).encode
+      , (Instr.c true .xOrY { d := true } .null).encode
+      , (Instr.a aDiff).encode
+      , (Instr.c true .xAndY { d := true } .null).encode
+      , (Instr.a aTmp).encode
+      , (Instr.c false .x { m := true } .null).encode
+      , (Instr.a a1).encode
+      , (Instr.c true .notY { d := true } .null).encode
+      , (Instr.a a2).encode
+      , (Instr.c true .xAndY { d := true } .null).encode
+      , (Instr.a aTmp).encode
+      , (Instr.c true .xOrY { d := true } .null).encode ]) :
+    let st' := runVm fullRom 14 st
+    let v1 := st.ram a1
+    let v2 := st.ram a2
+    let vd := st.ram aDiff
+    st'.cpu.dReg = (~~~v1 &&& v2) ||| ((~~~v1 ||| v2) &&& vd) ∧
+    (∀ a, a ≠ aTmp → st'.ram a = st.ram a) ∧
+    st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 14) := by
+  rcases RomLoadedAt_head_tail _ _ _ _ hload with ⟨_, hf0, h1⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h1 with ⟨_, hf1, h2⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h2 with ⟨_, hf2, h3⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h3 with ⟨_, hf3, h4⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h4 with ⟨_, hf4, h5⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h5 with ⟨_, hf5, h6⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h6 with ⟨_, hf6, h7⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h7 with ⟨_, hf7, h8⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h8 with ⟨_, hf8, h9⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h9 with ⟨_, hf9, h10⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h10 with ⟨_, hf10, h11⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h11 with ⟨_, hf11, h12⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h12 with ⟨_, hf12, h13⟩
+  rcases RomLoadedAt_head_tail _ _ _ _ h13 with ⟨_, hf13, _⟩
+  have htr : ∀ v : BitVec 15, (0#1 ++ v).truncate 15 = v := by intro v; bv_decide
+  have hj0 : ∀ v : BitVec 16, JumpCond.null.eval v = false := fun v => jump_null v
+  let s1 := stepVm fullRom st
+  let s2 := stepVm fullRom s1
+  let s3 := stepVm fullRom s2
+  let s4 := stepVm fullRom s3
+  let s5 := stepVm fullRom s4
+  let s6 := stepVm fullRom s5
+  let s7 := stepVm fullRom s6
+  let s8 := stepVm fullRom s7
+  let s9 := stepVm fullRom s8
+  let s10 := stepVm fullRom s9
+  let s11 := stepVm fullRom s10
+  let s12 := stepVm fullRom s11
+  let s13 := stepVm fullRom s12
+  let s14 := stepVm fullRom s13
+  let tmpVal := (~~~st.ram a1 ||| st.ram a2) &&& st.ram aDiff
+  let ram1 := updateRam st.ram aTmp tmpVal
+  have hs0 : s1 = { cpu := { aReg := 0#1 ++ a1, dReg := st.cpu.dReg, pcReg := BitVec.ofNat 16 (basePc + 1) }, ram := st.ram } :=
+    stepVm_at_a fullRom st basePc a1 hpc hf0
+  have hs1 : s2 = { cpu := { aReg := 0#1 ++ a1, dReg := ~~~st.ram a1, pcReg := BitVec.ofNat 16 (basePc + 1 + 1) }, ram := st.ram } := by
+    have h := stepVm_at_c fullRom s1 (basePc + 1) true .notY { d := true } .null (by rw [hs0]) hf1
+    change s2 = _ at h; rw [hs0] at h
+    simp only [htr, Comp.eval, hj0, Bool.false_eq_true, ↓reduceIte] at h; exact h
+  have hs2 : s3 = { cpu := { aReg := 0#1 ++ a2, dReg := ~~~st.ram a1, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1) }, ram := st.ram } := by
+    have h := stepVm_at_a fullRom s2 (basePc + 1 + 1) a2 (by rw [hs1]) hf2
+    change s3 = _ at h; rw [hs1] at h; exact h
+  have hs3 : s4 = { cpu := { aReg := 0#1 ++ a2, dReg := ~~~st.ram a1 ||| st.ram a2, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1) }, ram := st.ram } := by
+    have h := stepVm_at_c fullRom s3 (basePc + 1 + 1 + 1) true .xOrY { d := true } .null (by rw [hs2]) hf3
+    change s4 = _ at h; rw [hs2] at h
+    simp only [htr, Comp.eval, hj0, Bool.false_eq_true, ↓reduceIte] at h; exact h
+  have hs4 : s5 = { cpu := { aReg := 0#1 ++ aDiff, dReg := ~~~st.ram a1 ||| st.ram a2, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1) }, ram := st.ram } := by
+    have h := stepVm_at_a fullRom s4 (basePc + 1 + 1 + 1 + 1) aDiff (by rw [hs3]) hf4
+    change s5 = _ at h; rw [hs3] at h; exact h
+  have hs5 : s6 = { cpu := { aReg := 0#1 ++ aDiff, dReg := tmpVal, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1 + 1) }, ram := st.ram } := by
+    have h := stepVm_at_c fullRom s5 (basePc + 1 + 1 + 1 + 1 + 1) true .xAndY { d := true } .null (by rw [hs4]) hf5
+    change s6 = _ at h; rw [hs4] at h
+    simp only [htr, Comp.eval, hj0, Bool.false_eq_true, ↓reduceIte] at h; exact h
+  have hs6 : s7 = { cpu := { aReg := 0#1 ++ aTmp, dReg := tmpVal, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1) }, ram := st.ram } := by
+    have h := stepVm_at_a fullRom s6 (basePc + 1 + 1 + 1 + 1 + 1 + 1) aTmp (by rw [hs5]) hf6
+    change s7 = _ at h; rw [hs5] at h; exact h
+  have hs7 : s8 = { cpu := { aReg := 0#1 ++ aTmp, dReg := tmpVal, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) }, ram := ram1 } := by
+    have h := stepVm_at_c fullRom s7 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1) false .x { m := true } .null (by rw [hs6]) hf7
+    change s8 = _ at h; rw [hs6] at h
+    simp only [htr, Comp.eval, hj0, Bool.false_eq_true, ↓reduceIte] at h; exact h
+  have hs8 : s9 = { cpu := { aReg := 0#1 ++ a1, dReg := tmpVal, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) }, ram := ram1 } := by
+    have h := stepVm_at_a fullRom s8 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) a1 (by rw [hs7]) hf8
+    change s9 = _ at h; rw [hs7] at h; exact h
+  have hs9 : s10 = { cpu := { aReg := 0#1 ++ a1, dReg := ~~~st.ram a1, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) }, ram := ram1 } := by
+    have h := stepVm_at_c fullRom s9 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) true .notY { d := true } .null (by rw [hs8]) hf9
+    change s10 = _ at h; rw [hs8] at h
+    simp only [htr, Comp.eval, hj0, Bool.false_eq_true, ↓reduceIte, ram1, updateRam_ne _ _ _ _ h1ne] at h; exact h
+  have hs10 : s11 = { cpu := { aReg := 0#1 ++ a2, dReg := ~~~st.ram a1, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) }, ram := ram1 } := by
+    have h := stepVm_at_a fullRom s10 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) a2 (by rw [hs9]) hf10
+    change s11 = _ at h; rw [hs9] at h; exact h
+  have hs11 : s12 = { cpu := { aReg := 0#1 ++ a2, dReg := ~~~st.ram a1 &&& st.ram a2, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) }, ram := ram1 } := by
+    have h := stepVm_at_c fullRom s11 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) true .xAndY { d := true } .null (by rw [hs10]) hf11
+    change s12 = _ at h; rw [hs10] at h
+    simp only [htr, Comp.eval, hj0, Bool.false_eq_true, ↓reduceIte, ram1, updateRam_ne _ _ _ _ h2ne] at h; exact h
+  have hs12 : s13 = { cpu := { aReg := 0#1 ++ aTmp, dReg := ~~~st.ram a1 &&& st.ram a2, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) }, ram := ram1 } := by
+    have h := stepVm_at_a fullRom s12 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) aTmp (by rw [hs11]) hf12
+    change s13 = _ at h; rw [hs11] at h; exact h
+  have hs13 : s14 = { cpu := { aReg := 0#1 ++ aTmp, dReg := (~~~st.ram a1 &&& st.ram a2) ||| tmpVal, pcReg := BitVec.ofNat 16 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) }, ram := ram1 } := by
+    have h := stepVm_at_c fullRom s13 (basePc + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) true .xOrY { d := true } .null (by rw [hs12]) hf13
+    change s14 = _ at h; rw [hs12] at h
+    simp only [htr, Comp.eval, hj0, Bool.false_eq_true, ↓reduceIte, ram1, updateRam_eq] at h; exact h
+  change s14.cpu.dReg = _ ∧ (∀ a, a ≠ aTmp → s14.ram a = st.ram a) ∧ s14.cpu.pcReg = _
+  rw [hs13]
+  refine ⟨rfl, fun a hne => updateRam_ne _ _ _ _ hne, by simp [Nat.add_assoc]⟩
+
+/-- **End-to-End `emitSignedCmpEval` Execution Soundness (`runVm_emitSignedCmpEval`)**:
+    Assembling the 14-instruction `emitSignedCmpEval` block via `Has` under any symbol table
+    mapping `__M2H_CMP_SRC`, `__M2H_CMP_DST`, `__M2H_CMP_DIFF`, `__M2H_CMP_TMP` to RAM addresses
+    `aSrc, aDst, aDiff, aTmp` (with `aSrc, aDst ≠ aTmp`) and executing 14 cycles on `Hack.Vm`
+    places `sltFormula (st.ram aDst) (st.ram aSrc)` in `D` (whose sign bit equals `BitVec.slt`),
+    preserves all RAM except `aTmp`, and advances `PC` by 14. -/
+theorem runVm_emitSignedCmpEval (tbl : SymTable) (aSrc aDst aDiff aTmp : BitVec 15)
+    (hSrc : symLookup tbl "__M2H_CMP_SRC" = some aSrc)
+    (hDst : symLookup tbl "__M2H_CMP_DST" = some aDst)
+    (hDiff : symLookup tbl "__M2H_CMP_DIFF" = some aDiff)
+    (hTmp : symLookup tbl "__M2H_CMP_TMP" = some aTmp)
+    (hSrcNe : aSrc ≠ aTmp) (hDstNe : aDst ≠ aTmp)
+    (fullRom : Rom) (basePc : Nat) (st : VmState)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hdiff_eq : st.ram aDiff = st.ram aDst - st.ram aSrc) :
+    ∃ code,
+      assembleEmittedBlock emitSignedCmpEval tbl = some code ∧
+      code.length = 14 ∧
+      (RomLoadedAt fullRom basePc code →
+        let st' := runVm fullRom 14 st
+        st'.cpu.dReg = sltFormula (st.ram aDst) (st.ram aSrc) ∧
+        JumpCond.jlt.eval st'.cpu.dReg = BranchKind.jl.eval (evalCmp .word (st.ram aSrc) (st.ram aDst)) ∧
+        JumpCond.jge.eval st'.cpu.dReg = BranchKind.jge.eval (evalCmp .word (st.ram aSrc) (st.ram aDst)) ∧
+        (∀ a, a ≠ aTmp → st'.ram a = st.ram a) ∧
+        st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 14)) := by
+  have hparse : Has.parseSourceLines emitSignedCmpEval = some
+      [ .aCmd "__M2H_CMP_SRC", .cCmd "D" "!M" ""
+      , .aCmd "__M2H_CMP_DST", .cCmd "D" "D|M" ""
+      , .aCmd "__M2H_CMP_DIFF", .cCmd "D" "D&M" ""
+      , .aCmd "__M2H_CMP_TMP", .cCmd "M" "D" ""
+      , .aCmd "__M2H_CMP_SRC", .cCmd "D" "!M" ""
+      , .aCmd "__M2H_CMP_DST", .cCmd "D" "D&M" ""
+      , .aCmd "__M2H_CMP_TMP", .cCmd "D" "D|M" "" ] := by decide
+  have hnums :
+      Has.isNumericValue "__M2H_CMP_SRC" = false ∧
+      Has.isNumericValue "__M2H_CMP_DST" = false ∧
+      Has.isNumericValue "__M2H_CMP_DIFF" = false ∧
+      Has.isNumericValue "__M2H_CMP_TMP" = false := by decide
+  have hasm : assembleEmittedBlock emitSignedCmpEval tbl = some
+      [ (Instr.a aSrc).encode, (Instr.c true .notY { d := true } .null).encode
+      , (Instr.a aDst).encode, (Instr.c true .xOrY { d := true } .null).encode
+      , (Instr.a aDiff).encode, (Instr.c true .xAndY { d := true } .null).encode
+      , (Instr.a aTmp).encode, (Instr.c false .x { m := true } .null).encode
+      , (Instr.a aSrc).encode, (Instr.c true .notY { d := true } .null).encode
+      , (Instr.a aDst).encode, (Instr.c true .xAndY { d := true } .null).encode
+      , (Instr.a aTmp).encode, (Instr.c true .xOrY { d := true } .null).encode ] := by
+    unfold assembleEmittedBlock Has.pass2 Has.pass2Instrs
+    rw [hparse]
+    simp [Has.pass2InstrGo, hnums, Has.encodeCInstr, Has.parseDest, Has.parseComp,
+          Has.parseJump, hSrc, hDst, hDiff, hTmp]
+  refine ⟨_, hasm, rfl, ?_⟩
+  intro hload
+  have ⟨hd, hram, hpc'⟩ := runVm_cmp_eval_14 fullRom basePc aSrc aDst aDiff aTmp st hSrcNe hDstNe hpc hload
+  have hcomm : (~~~st.ram aSrc &&& st.ram aDst) ||| ((~~~st.ram aSrc ||| st.ram aDst) &&& st.ram aDiff) =
+      sltFormula (st.ram aDst) (st.ram aSrc) := by
+    rw [hdiff_eq]; unfold sltFormula; bv_decide
+  rw [hcomm] at hd
+  refine ⟨hd, ?_, ?_, hram, hpc'⟩
+  · rw [hd]; exact cmp_jl_formula_sound (st.ram aDst) (st.ram aSrc)
+  · rw [hd]; exact cmp_jge_formula_sound (st.ram aDst) (st.ram aSrc)
+
+/-- **End-to-End `emitUnsignedCmpEval` Execution Soundness (`runVm_emitUnsignedCmpEval`)**:
+    Assembling the 14-instruction `emitUnsignedCmpEval` block via `Has` and executing 14 cycles
+    on `Hack.Vm` places `ultFormula (st.ram aDst) (st.ram aSrc)` in `D` (whose sign bit equals
+    `BitVec.ult`), preserves all RAM except `aTmp`, and advances `PC` by 14. -/
+theorem runVm_emitUnsignedCmpEval (tbl : SymTable) (aSrc aDst aDiff aTmp : BitVec 15)
+    (hSrc : symLookup tbl "__M2H_CMP_SRC" = some aSrc)
+    (hDst : symLookup tbl "__M2H_CMP_DST" = some aDst)
+    (hDiff : symLookup tbl "__M2H_CMP_DIFF" = some aDiff)
+    (hTmp : symLookup tbl "__M2H_CMP_TMP" = some aTmp)
+    (hSrcNe : aSrc ≠ aTmp) (hDstNe : aDst ≠ aTmp)
+    (fullRom : Rom) (basePc : Nat) (st : VmState)
+    (hpc : st.cpu.pcReg = BitVec.ofNat 16 basePc)
+    (hdiff_eq : st.ram aDiff = st.ram aDst - st.ram aSrc) :
+    ∃ code,
+      assembleEmittedBlock emitUnsignedCmpEval tbl = some code ∧
+      code.length = 14 ∧
+      (RomLoadedAt fullRom basePc code →
+        let st' := runVm fullRom 14 st
+        st'.cpu.dReg = ultFormula (st.ram aDst) (st.ram aSrc) ∧
+        JumpCond.jlt.eval st'.cpu.dReg = BranchKind.jlo.eval (evalCmp .word (st.ram aSrc) (st.ram aDst)) ∧
+        JumpCond.jge.eval st'.cpu.dReg = BranchKind.jhs.eval (evalCmp .word (st.ram aSrc) (st.ram aDst)) ∧
+        (∀ a, a ≠ aTmp → st'.ram a = st.ram a) ∧
+        st'.cpu.pcReg = BitVec.ofNat 16 (basePc + 14)) := by
+  have hparse : Has.parseSourceLines emitUnsignedCmpEval = some
+      [ .aCmd "__M2H_CMP_DST", .cCmd "D" "!M" ""
+      , .aCmd "__M2H_CMP_SRC", .cCmd "D" "D|M" ""
+      , .aCmd "__M2H_CMP_DIFF", .cCmd "D" "D&M" ""
+      , .aCmd "__M2H_CMP_TMP", .cCmd "M" "D" ""
+      , .aCmd "__M2H_CMP_DST", .cCmd "D" "!M" ""
+      , .aCmd "__M2H_CMP_SRC", .cCmd "D" "D&M" ""
+      , .aCmd "__M2H_CMP_TMP", .cCmd "D" "D|M" "" ] := by decide
+  have hnums :
+      Has.isNumericValue "__M2H_CMP_SRC" = false ∧
+      Has.isNumericValue "__M2H_CMP_DST" = false ∧
+      Has.isNumericValue "__M2H_CMP_DIFF" = false ∧
+      Has.isNumericValue "__M2H_CMP_TMP" = false := by decide
+  have hasm : assembleEmittedBlock emitUnsignedCmpEval tbl = some
+      [ (Instr.a aDst).encode, (Instr.c true .notY { d := true } .null).encode
+      , (Instr.a aSrc).encode, (Instr.c true .xOrY { d := true } .null).encode
+      , (Instr.a aDiff).encode, (Instr.c true .xAndY { d := true } .null).encode
+      , (Instr.a aTmp).encode, (Instr.c false .x { m := true } .null).encode
+      , (Instr.a aDst).encode, (Instr.c true .notY { d := true } .null).encode
+      , (Instr.a aSrc).encode, (Instr.c true .xAndY { d := true } .null).encode
+      , (Instr.a aTmp).encode, (Instr.c true .xOrY { d := true } .null).encode ] := by
+    unfold assembleEmittedBlock Has.pass2 Has.pass2Instrs
+    rw [hparse]
+    simp [Has.pass2InstrGo, hnums, Has.encodeCInstr, Has.parseDest, Has.parseComp,
+          Has.parseJump, hSrc, hDst, hDiff, hTmp]
+  refine ⟨_, hasm, rfl, ?_⟩
+  intro hload
+  have ⟨hd, hram, hpc'⟩ := runVm_cmp_eval_14 fullRom basePc aDst aSrc aDiff aTmp st hDstNe hSrcNe hpc hload
+  rw [hdiff_eq] at hd
+  refine ⟨hd, ?_, ?_, hram, hpc'⟩
+  · rw [hd]; exact cmp_jlo_formula_sound (st.ram aDst) (st.ram aSrc)
+  · rw [hd]; exact cmp_jhs_formula_sound (st.ram aDst) (st.ram aSrc)
+
+/-! ### 3. Whole-Toolchain End-to-End Bridge: `M2h.generateCrt0` $\to$ `Has` $\to$ `Hack.Vm` $\to$ `Unified.Machine` -/
+
+/-- The constant `@16384` encodes to `(Instr.a 16384#15).encode` (`0x4000#16`)
     and satisfies the Unified processor's boot-detection contract `isHackEntryWord = true`. -/
 theorem crt0_entry_word_boots_unified_hack :
     ∃ w0 : BitVec 16,
@@ -1048,15 +1466,12 @@ theorem crt0_entry_word_boots_unified_hack :
       Unified.isHackEntryWord w0 = true := by
   refine ⟨(Instr.a 16384#15).encode, by decide, rfl, by decide⟩
 
-/-- **Top-Level End-to-End Toolchain-to-Unified-CPU Theorem (`m2h_has_vm_unified_chain`)**:
-    For any Hack assembly program `lines : List String` (such as `M2h.emitProgram` output)
-    that assembles via `Has.assembleLines lines = some rom` and whose entry instruction at
-    `PC = 0` satisfies `Unified.isHackEntryWord (fetchRom rom 0#16) = true` (as guaranteed by
-    `generateCrt0 16384`), executing `rom` for any number of cycles `n : Nat` on the dual-ISA
-    32-bit `Unified.Machine` (`rtl/unified/unified_cpu.vhd` canonical specification) produces
-    the **exact same** projected CPU registers (`A`, `D`, `PC`) and the **exact same**
-    $2^{15}$-word Data `RAM` as `Hack.Vm.runVm rom n`, while leaving 32-bit `rvMem` untouched! -/
-theorem m2h_has_vm_unified_chain (lines : List String) (rom : Rom)
+/-- **Generic `Has` $\to$ `Hack.Vm` $\to$ `Unified.Machine` Bridge (`has_vm_unified_chain`)**:
+    For any Hack assembly program `lines : List String` that assembles via `Has.assembleLines`
+    to `rom` and whose word at `PC = 0` satisfies `Unified.isHackEntryWord`, executing `rom`
+    on `Unified.Machine` from reset state `{ cpu := {}, rvMem := mem0, hackRam := ram0 }`
+    produces identical projected Hack registers and RAM to `Hack.Vm.runVm`. -/
+theorem has_vm_unified_chain (lines : List String) (rom : Rom)
     (ram0 : Ram) (mem0 : Rv32i.Mem) (n : Nat)
     (hAsm : Has.assembleLines lines = some rom)
     (hEntry : Unified.isHackEntryWord (fetchRom rom 0#16) = true) :
@@ -1068,5 +1483,106 @@ theorem m2h_has_vm_unified_chain (lines : List String) (rom : Rom)
     uFinal.rvMem = mem0 :=
   vm_rom_runs_identically_on_unified rom ram0 mem0 n hEntry
     (Has.assembleLines_all_valid lines rom hAsm)
+
+private theorem parseSourceLines_go_prefix (acc : List Command) (lines : List String) (out : List Command)
+    (h : Has.parseSourceLines.go acc lines = some out) :
+    ∃ tail, out = acc.reverse ++ tail := by
+  induction lines generalizing acc with
+  | nil =>
+    simp only [parseSourceLines_go_nil, Option.some.injEq] at h
+    exact ⟨[], by simpa using h.symm⟩
+  | cons l ls ih =>
+    simp only [parseSourceLines_go_cons] at h
+    split at h
+    · exact ih acc h
+    · split at h
+      · rename_i cmd _
+        rcases ih (cmd :: acc) h with ⟨tail, hout⟩
+        refine ⟨cmd :: tail, ?_⟩
+        simpa [List.reverse_cons, List.append_assoc] using hout
+      · cases h
+
+/-- **`M2h` `crt0` Entry Boot Theorem (`crt0_program_entry_is_hack`)**:
+    For ANY entry symbol `entry` and ANY body lines `body`, if `generateCrt0 16384 entry ++ body`
+    assembles via `Has.assembleLines` to `rom`, then the first machine word `fetchRom rom 0#16`
+    is guaranteed to be `(Instr.a 16384#15).encode` and satisfies `Unified.isHackEntryWord = true`. -/
+theorem crt0_program_entry_is_hack (entry : String) (body : List String) (rom : Rom)
+    (hAsm : Has.assembleLines (generateCrt0 16384 entry ++ body) = some rom) :
+    fetchRom rom 0#16 = (Instr.a 16384#15).encode ∧
+    Unified.isHackEntryWord (fetchRom rom 0#16) = true := by
+  unfold Has.assembleLines Has.assembleToInstrs at hAsm
+  cases hp : Has.parseSourceLines (generateCrt0 16384 entry ++ body) with
+  | none => simp [hp] at hAsm
+  | some cmds =>
+    simp [hp] at hAsm
+    cases h1 : Has.pass1 cmds with
+    | none => simp [h1] at hAsm
+    | some tbl =>
+      simp [h1] at hAsm
+      cases h2 : Has.pass2Instrs cmds tbl with
+      | none => simp [h2] at hAsm
+      | some instrs =>
+        simp [h2] at hAsm
+        subst hAsm
+        -- First two lines of `generateCrt0 16384 entry ++ body` are comment then `"@16384"`
+        have hclean0 : Has.cleanLine "// === Runtime Startup (crt0) ===" = "" := by decide
+        have hemp0 : ("").isEmpty = true := by decide
+        have hclean1 : Has.cleanLine "@16384" = "@16384" := by decide
+        have hne16384 : ("@16384").isEmpty = false := by decide
+        have hparse1 : Has.parseCleanCommand "@16384" = some (.aCmd "16384") := by decide
+        unfold Has.parseSourceLines generateCrt0 at hp
+        simp only [List.cons_append] at hp
+        rw [parseSourceLines_go_cons] at hp
+        dsimp only [] at hp
+        rw [hclean0, hemp0] at hp
+        simp only [↓reduceIte] at hp
+        have h16384 : s!"@{16384}" = "@16384" := by decide
+        rw [h16384, parseSourceLines_go_cons] at hp
+        dsimp only [] at hp
+        rw [hclean1, hne16384] at hp
+        simp only [Bool.false_eq_true, ↓reduceIte, hparse1] at hp
+        rcases parseSourceLines_go_prefix [.aCmd "16384"] _ cmds hp with ⟨restCmds, rfl⟩
+        simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.singleton_append] at h2
+        unfold Has.pass2Instrs at h2
+        cases hg : Has.pass2InstrGo 16 tbl [] (.aCmd "16384" :: restCmds) with
+        | none => simp [hg] at h2
+        | some res =>
+          rcases res with ⟨outInstrs, tbl', varAddr'⟩
+          simp only [hg, Option.map_some, Option.some.injEq] at h2
+          subst h2
+          have hsound := Has.pass2_cmds_sound (.aCmd "16384" :: restCmds) tbl tbl' outInstrs varAddr' hg
+          cases hsound with
+          | aCmdNum _ val inst _ hdec henc _ =>
+            have hval : val = 16384 := by
+              have : Has.parseDecimalNat "16384" = some 16384 := by decide
+              rw [this] at hdec; injection hdec with h; exact h.symm
+            subst hval
+            have hinst : inst = .a 16384#15 := by
+              have : Has.encodeAInstr 16384 = some (.a 16384#15) := by decide
+              rw [this] at henc; injection henc with h; exact h.symm
+            subst hinst
+            refine ⟨by simp [fetchRom, HackCpuFormal.Hack.fetchRom], ?_⟩
+            simp [fetchRom, HackCpuFormal.Hack.fetchRom]
+            decide
+          | aCmdSym _ _ hnum _ _ =>
+            have : Has.isNumericValue "16384" = true := by decide
+            simp [this] at hnum
+
+/-- **Top-Level `M2h.generateCrt0` $\to$ `Has` $\to$ `Hack.Vm` $\to$ `Unified.Machine` Theorem**:
+    For ANY program prefixed with `M2h.generateCrt0 16384 entry` that assembles via
+    `Has.assembleLines` to `rom` (with NO manual `hEntry` assumption required!), executing `rom`
+    for `n` cycles on `Unified.Machine` from reset state `{ cpu := {}, rvMem := mem0, hackRam := ram0 }`
+    matches `Hack.Vm.runVm` identically on all projected Hack registers and Data RAM. -/
+theorem m2h_crt0_has_vm_unified_chain (entry : String) (body : List String) (rom : Rom)
+    (ram0 : Ram) (mem0 : Rv32i.Mem) (n : Nat)
+    (hAsm : Has.assembleLines (generateCrt0 16384 entry ++ body) = some rom) :
+    let m0 : Unified.Machine := { cpu := {}, rvMem := mem0, hackRam := ram0 }
+    let uFinal := Unified.runMachine (Unified.embedHackRom rom) n m0
+    let vFinal := runVm rom n { cpu := {}, ram := ram0 }
+    Unified.projHackState uFinal.cpu = vFinal.cpu ∧
+    uFinal.hackRam = vFinal.ram ∧
+    uFinal.rvMem = mem0 :=
+  has_vm_unified_chain (generateCrt0 16384 entry ++ body) rom ram0 mem0 n hAsm
+    (crt0_program_entry_is_hack entry body rom hAsm).2
 
 end HackToolsFormal.M2h

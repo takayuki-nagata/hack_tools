@@ -23,7 +23,8 @@ abbrev stepVm := HackCpuFormal.Hack.stepMachine
 /-- Execute `n` cycles of the Hack VM starting from state `st`. -/
 abbrev runVm := HackCpuFormal.Hack.runMachine
 
-export HackCpuFormal.Hack (updateRam fetchRom updateRam_eq updateRam_ne)
+export HackCpuFormal.Hack (updateRam fetchRom updateRam_eq updateRam_ne
+  RomFits15Bit fetchRom_eq_pin_when_in_15bit)
 
 /-! ### Fundamental RAM & Single-Step Invariants -/
 

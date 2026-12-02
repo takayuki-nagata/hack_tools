@@ -1,6 +1,7 @@
 name = "HackToolsFormal"
 version = "0.1.0"
-defaultTargets = ["HackToolsFormal", "gen-vectors"]
+defaultTargets = ["HackToolsFormal", "HackToolsFormal.Audit", "gen-vectors"]
+moreLeanArgs = ["-DwarningAsError=true"]
 
 [[require]]
 name = "HackCpuFormal"
@@ -8,6 +9,7 @@ path = "../vendor/hack_cpu/formal"
 
 [[lean_lib]]
 name = "HackToolsFormal"
+globs = ["HackToolsFormal", "HackToolsFormal.+"]
 
 [[lean_exe]]
 name = "gen-vectors"

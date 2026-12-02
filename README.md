@@ -69,7 +69,7 @@ while binding the production C (`has/`) and Python (`m2h/`) implementations to t
   - Master ALU semantic soundness (`parseComp_alu_sound`) proving every parsed Hack mnemonic computes its exact 16-bit `BitVec` expression on the Hack ALU.
   - 2-pass symbol table monotonicity (`pass1_preserves_predefined`), label-to-PC exactness (`pass1_label_pc_correct`), variable allocation bounds below `SCREEN = 0x4000` (`pass2InstrGo_preserves_and_bounds`), and valid MSB=0 / C-instruction encoding for every assembled program (`assembleLines_all_valid`).
 - **`M2h` Semantics Preservation & `libm2h` Arithmetic Correctness**:
-  - End-to-end semantics preservation (`emit_mov_reg_reg_preserves_semantics`, `emit_add_reg_reg_preserves_semantics`, `emit_sub_reg_reg_preserves_semantics`, `emit_and_reg_reg_preserves_semantics`, `emit_bis_reg_reg_preserves_semantics`, `emit_rla_reg_reg_preserves_semantics`, `emit_push_reg_preserves_semantics`): assembling `M2h.Emitter` output via `Has` and executing the resulting machine words on `Hack/Vm` produces the exact state transition specified by `M2h/Runtime`.
+  - End-to-end semantics preservation (`emit_mov_reg_reg_preserves_semantics`, `emit_add_reg_reg_preserves_semantics`, `emit_sub_reg_reg_preserves_semantics`, `emit_and_reg_reg_preserves_semantics`, `emit_bis_reg_reg_preserves_semantics`, `emit_rla_reg_preserves_semantics`, `emit_push_reg_preserves_semantics`): assembling `M2h.Emitter` output via `Has` and executing the resulting machine words on `Hack/Vm` produces the exact state transition specified by `M2h/Runtime`.
   - Overflow-safe signed (`jl`, `jge`) and unsigned (`jlo`/`jnc`, `jhs`/`jc`) comparison equivalence via *Hacker's Delight* branchless bitwise formulas (`cmp_jl_formula_sound`, `cmp_jge_formula_sound`, `cmp_jlo_formula_sound`, `cmp_jhs_formula_sound`).
   - Complete 16-bit `BitVec` proofs for `libm2h` multiplication (`mpy16_correct`), 16-iteration restoring unsigned & signed Euclidean division/modulo (`divu16_mul_add_remu16`, `remu16_lt_divisor`, `divi16_mul_add_remi16`), shifts (`rrc16_correct`, `rra16_correct`, `sll16_correct`), and 2-word stack frame operations (`execPush_execPop_roundtrip`).
   - Whole-toolchain boot compatibility (`crt0_entry_word_boots_unified_hack`, `m2h_has_vm_unified_chain`) proving `crt0` (`@16384`) automatically boots `HackCpuFormal.Unified.Machine` into `ArchMode.hack`.
@@ -174,7 +174,7 @@ make m2h-mutation
 Requires [Lean 4 (`elan`)](https://lean-lang.org/) matching `formal/lean-toolchain` and the `vendor/hack_cpu` submodule (`git submodule update --init`):
 ```bash
 make test-formal      # Verify Lean 4 proofs, generate golden vectors, and run C/Python diff tests
-make formal-build     # Check all Lean 4 proofs and build native vector generator
+make formal-build     # Check all Lean 4 proofs, run axiom/sorry & README audit, and build gen-vectors
 make formal-gen       # Generate golden test vectors from proven Lean 4 models
 make test-formal-has  # Run has (C99) differential test against Lean 4 model
 make test-formal-m2h  # Run m2h (Python) & libm2h execution differential tests against Lean 4 model

@@ -169,7 +169,7 @@ jobs:
             ~/.elan
             formal/.lake/build
             vendor/hack_cpu/formal/.lake/build
-          key: ${{ runner.os }}-lean4-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml', 'vendor/hack_cpu/formal/lean-toolchain') }}
+          key: ${{ runner.os }}-lean4-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml', 'vendor/hack_cpu/formal/lean-toolchain', 'vendor/hack_cpu/formal/lakefile.toml') }}
           restore-keys: |
             ${{ runner.os }}-lean4-
 

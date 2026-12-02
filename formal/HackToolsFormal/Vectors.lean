@@ -289,13 +289,44 @@ def genM2hEmitterVectors : List String := Id.run do
     , ("ret", "ret", .word, [])
     , ("rla r12", "rla", .word, [{ opType := .register, value := "r12" }])
     , ("rla @r4", "rla", .word, [{ opType := .indirect, value := "r4" }])
-    , ("rlc r12", "rlc", .word, [{ opType := .register, value := "r12" }])
-    , ("rlc 4(r1)", "rlc", .word, [{ opType := .indexed, value := "4", reg := some "r1" }])
+    , ("rra r12", "rra", .word, [{ opType := .register, value := "r12" }])
+    , ("rra.b r12", "rra", .byte, [{ opType := .register, value := "r12" }])
     , ("nop", "nop", .word, []) ]
   for (asmLine, mn, w, ops) in instrCases do
     match emitInstr mn ops 0 w with
     | some (lines, _) => out := out ++ [s!"INSTR\t{asmLine}\t{joinLines lines}"]
     | none => pure ()
+
+  let rejectedInstrCases : List (String × String × OpWidth × List Operand) :=
+    [ ("rlc r12", "rlc", .word, [{ opType := .register, value := "r12" }])
+    , ("rrc r12", "rrc", .word, [{ opType := .register, value := "r12" }])
+    , ("clrc", "clrc", .word, [])
+    , ("setc", "setc", .word, [])
+    , ("clrn", "clrn", .word, [])
+    , ("setn", "setn", .word, [])
+    , ("clrz", "clrz", .word, [])
+    , ("setz", "setz", .word, [])
+    , ("dint", "dint", .word, [])
+    , ("eint", "eint", .word, []) ]
+  for (asmLine, mn, w, ops) in rejectedInstrCases do
+    match emitInstr mn ops 0 w with
+    | none => out := out ++ [s!"INSTR_ERR\t{asmLine}"]
+    | some _ => pure ()
+
+  let progCases : List (String × List String) :=
+    [ ("clrc_rrc_ok", ["clrc", "rrc.w r12"])
+    , ("rrc_standalone_err", ["rrc.w r12"])
+    , ("clrc_standalone_err", ["clrc", "mov.w r12, r13"])
+    , ("clrc_trailing_err", ["clrc"])
+    , ("bit_jeq_ok", ["bit.w #1, r12", "jeq .L1"])
+    , ("bit_jc_err", ["bit.w #1, r12", "jc .L1"])
+    , ("cmp_jl_jeq_err", ["cmp.w r13, r12", "jl .L1", "jeq .L2"])
+    , ("add_jc_err", ["add.w r13, r12", "jc .L1"]) ]
+  for (name, srcLines) in progCases do
+    let parsed := srcLines.filterMap (fun l => match parseLine l with | some (some s) => some s | _ => none)
+    match emitStatements parsed 0 with
+    | some lines => out := out ++ [s!"PROG\t{name}\tOK\t{joinLines srcLines}\t{joinLines lines}"]
+    | none => out := out ++ [s!"PROG\t{name}\tERR\t{joinLines srcLines}"]
 
   let labeledCases : List (String × String × String × List Operand) :=
     [ ("L1: jmp L2", "L1", "jmp", [{ opType := .absolute, value := "L2" }])
@@ -367,15 +398,17 @@ def genM2hRuntimeVectors : List String := Id.run do
     g := g2
     out := out ++ [s!"SDIV|{hex4 a}|{hex4 b}|{hex4 (divi16 a b)}|{hex4 (remi16 a b)}"]
 
-  -- 1-bit right shifts (rrc & rra)
+  -- 1-bit right shifts (rrc, rra, & rra.b)
   for x in boundary16 do
     out := out ++ [s!"RRC|{hex4 x}|{hex4 (rrc16 x)}"]
     out := out ++ [s!"RRA|{hex4 x}|{hex4 (rra16 x)}"]
+    out := out ++ [s!"RRA8|{hex4 x}|{hex4 (rra8 x)}"]
   for _ in List.range 20 do
     let (x, g1) := g.nextBv16
     g := g1
     out := out ++ [s!"RRC|{hex4 x}|{hex4 (rrc16 x)}"]
     out := out ++ [s!"RRA|{hex4 x}|{hex4 (rra16 x)}"]
+    out := out ++ [s!"RRA8|{hex4 x}|{hex4 (rra8 x)}"]
 
   -- Variable logical left shift (sll)
   let sllCases : List (BitVec 16 × BitVec 16) :=
@@ -401,7 +434,13 @@ def genM2hRuntimeVectors : List String := Id.run do
     , ("stack_5th_arg_stride2",
        15#16,
        ["add5:", "add.w r13, r12", "add.w r14, r12", "add.w r15, r12", "add.w 2(r1), r12", "ret",
-        "main:", "push.w #5", "mov.w #1, r12", "mov.w #2, r13", "mov.w #3, r14", "mov.w #4, r15", "call #add5", "add.w #2, r1", "ret"]) ]
+        "main:", "push.w #5", "mov.w #1, r12", "mov.w #2, r13", "mov.w #3, r14", "mov.w #4, r15", "call #add5", "add.w #2, r1", "ret"])
+    , ("rra_byte_sign_extend_0x80",
+       rra8 0x0080#16,
+       ["main:", "mov.w #0x0080, r12", "rra.b r12", "ret"])
+    , ("clrc_rrc_logical_shift",
+       rrc16 0x8001#16,
+       ["main:", "mov.w #0x8001, r12", "clrc", "rrc.w r12", "ret"]) ]
   for (name, expR12, asmLines) in e2eCases do
     out := out ++ [s!"E2E|{name}|{hex4 expR12}|{joinLines asmLines}"]
 

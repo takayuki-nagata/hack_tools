@@ -394,18 +394,18 @@ def emitInstr (mn : String) (ops : List Operand) (callCounter : Nat := 0)
       some (pushRet ++ emitLoadOperand tgt .word ++ ["A=D", "0;JMP", s!"({retLbl})"], nextCnt)
   | "ret", [] =>
     some (["@SP", "A=M", "D=M", "@SP", "M=M+1", "M=M+1", "A=D", "0;JMP"], callCounter)
-  | "rla", [dst] | "rlc", [dst] => do
+  | "rla", [dst] => do
     if width == .word && dst.opType == .register then
       let s := regToHackSymbol dst.value
       return ([s!"@{s}", "D=M", s!"@{s}", "M=D+M"], callCounter)
     let st ← emitStoreOperand dst
     return (emitLoadOperand dst width ++ ["@__M2H_TMP_VAL", "M=D", "D=D+M"] ++
             maskByteLines width ++ st, callCounter)
-  | "rra", [dst] | "rrc", [dst] => do
+  | "rra", [dst] => do
     let st ← emitStoreOperand dst
     let nextCnt := callCounter + 1
     let retLbl := s!"__RET_LBL_{nextCnt}"
-    let helperSym := s!"__m2h_{mn}"
+    let helperSym := match width with | .byte => "__m2h_rra_b" | .word => "__m2h_rra"
     return (emitLoadOperand dst width ++
             [ "@__M2H_LIB_IN", "M=D"
             , s!"@{retLbl}", "D=A", "@SP", "M=M-1", "M=M-1", "A=M", "M=D"
@@ -421,10 +421,21 @@ def emitInstr (mn : String) (ops : List Operand) (callCounter : Nat := 0)
       some ([s!"@{sym}", "0;JMP"], callCounter)
     | _ =>
       some (emitLoadOperand tgt .word ++ ["A=D", "0;JMP"], callCounter)
-  | "clrc", [] | "setc", [] | "clrn", [] | "setn", [] | "clrz", [] | "setz", []
-  | "dint", [] | "eint", [] | "nop", [] =>
-    some ([s!"// {mn}"], callCounter)
+  | "nop", [] =>
+    some (["// nop"], callCounter)
   | _, _ => none
+
+/-- Emit a 1-bit logical right shift (`rrc` immediately preceded by `clrc`). -/
+def emitRrcLogical (dst : Operand) (callCounter : Nat := 0)
+    (width : OpWidth := .word) : Option (List String × Nat) := do
+  let st ← emitStoreOperand dst
+  let nextCnt := callCounter + 1
+  let retLbl := s!"__RET_LBL_{nextCnt}"
+  return (emitLoadOperand dst width ++
+          [ "@__M2H_LIB_IN", "M=D"
+          , s!"@{retLbl}", "D=A", "@SP", "M=M-1", "M=M-1", "A=M", "M=D"
+          , "@__m2h_rrc", "0;JMP", s!"({retLbl})"
+          , "@__M2H_LIB_RES", "D=M" ] ++ maskByteLines width ++ st, nextCnt)
 
 /-- Pure specification of `emit_statement` with optional same-line label prefix. -/
 def emitStatement (label : Option String) (mn : String) (ops : List Operand)
@@ -434,6 +445,65 @@ def emitStatement (label : Option String) (mn : String) (ops : List Operand)
     | some l => [s!"({sanitizeSymbol l})"]
     | none => []
   return (prefixLines ++ body, nextCnt)
+
+/-- Stateful statement-list transpiler matching `HackEmitter.emit_program` (`m2h/src/m2h/emitter.py`).
+    Enforces that:
+    - `clrc` is only accepted when immediately followed by an unlabeled `rrc` (logical right shift).
+    - `jeq`/`jz`/`jne`/`jnz`/`jn` require valid `D` from a preceding `cmp`/`tst`/`bit`.
+    - `jge`/`jl`/`jhs`/`jc`/`jlo`/`jnc` require valid `__M2H_CMP_*` from a preceding `cmp`/`tst`
+      and invalidate `D` (since their evaluation overwrites `D`).
+    - Any label invalidates comparison state (incoming control flow). -/
+def emitStatements (stmts : List Stmt) (callCounter : Nat := 0) : Option (List String) :=
+  let rec go (cnt : Nat) (carryCleared cmpVarsValid dHasDiff : Bool) (acc : List String) :
+      List Stmt → Option (List String)
+    | [] => if carryCleared then none else some acc
+    | s :: rest => do
+      let (cmpVarsValid, dHasDiff) ←
+        match s.label with
+        | some _ =>
+          if carryCleared then none
+          else some (false, false)
+        | none => some (cmpVarsValid, dHasDiff)
+      match s.mnemonic with
+      | none =>
+        let lblLines := match s.label with
+          | some l => [s!"({sanitizeSymbol l})"]
+          | none => []
+        go cnt carryCleared cmpVarsValid dHasDiff (acc ++ lblLines) rest
+      | some mn =>
+        if carryCleared then
+          if mn != "rrc" then none
+          else
+            match s.operands with
+            | [dst] =>
+              let (body, nextCnt) ← emitRrcLogical dst cnt s.width
+              go nextCnt false false false (acc ++ body) rest
+            | _ => none
+        else if mn == "clrc" then
+          if !s.operands.isEmpty then none
+          else
+            let lblLines := match s.label with
+              | some l => [s!"({sanitizeSymbol l})"]
+              | none => []
+            go cnt true false false (acc ++ lblLines ++ ["// clrc"]) rest
+        else if mn == "jeq" || mn == "jz" || mn == "jne" || mn == "jnz" || mn == "jn" then
+          if !dHasDiff then none
+          else
+            let (body, nextCnt) ← emitStatement s.label mn s.operands cnt s.width
+            go nextCnt false cmpVarsValid dHasDiff (acc ++ body) rest
+        else if mn == "jge" || mn == "jl" || mn == "jhs" || mn == "jc" || mn == "jlo" || mn == "jnc" then
+          if !cmpVarsValid then none
+          else
+            let (body, nextCnt) ← emitStatement s.label mn s.operands cnt s.width
+            go nextCnt false cmpVarsValid false (acc ++ body) rest
+        else
+          let (body, nextCnt) ← emitStatement s.label mn s.operands cnt s.width
+          let (nextCmp, nextDiff) :=
+            if mn == "cmp" || mn == "tst" then (true, true)
+            else if mn == "bit" then (false, true)
+            else (false, false)
+          go nextCnt false nextCmp nextDiff (acc ++ body) rest
+  go callCounter false false false [] stmts
 
 /-- Every emitted statement with a same-line label preserves `(sanitized_label)` as its first line. -/
 theorem emitStatement_preserves_label (lbl mn : String) (ops : List Operand)

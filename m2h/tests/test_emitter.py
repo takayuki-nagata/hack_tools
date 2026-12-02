@@ -449,7 +449,8 @@ def test_emit_instructions() -> None:
 
     s = parse_line("rlc r12")
     assert s is not None
-    assert emitter.emit_statement(s) == ["@R12", "D=M", "@R12", "M=D+M"]
+    with pytest.raises(ValueError, match="Unsupported mnemonic: 'rlc'"):
+        emitter.emit_statement(s)
 
     # br (branch)
     s = parse_line("br r12")
@@ -610,12 +611,16 @@ def test_emit_errors() -> None:
     with pytest.raises(ValueError, match="rra requires 1 operand"):
         emitter.emit_statement(s)
 
-    # Condition / Status instructions
-    for cond in ("clrc", "setc", "clrn", "setn", "clrz", "setz", "dint", "eint", "nop"):
+    # Condition / Status instructions: only nop is accepted standalone; flag ops are rejected
+    s = parse_line("nop")
+    assert s is not None
+    assert emitter.emit_statement(s) == ["// nop"]
+
+    for cond in ("clrc", "setc", "clrn", "setn", "clrz", "setz", "dint", "eint"):
         s = parse_line(cond)
         assert s is not None
-        code = emitter.emit_statement(s)
-        assert f"// {cond}" in code
+        with pytest.raises(ValueError, match="Unsupported mnemonic"):
+            emitter.emit_statement(s)
 
     # Shift right instructions
     s = parse_line("rra r12")
@@ -623,15 +628,66 @@ def test_emit_errors() -> None:
     code = emitter.emit_statement(s)
     assert "@__m2h_rra" in code
 
-    s = parse_line("rrc 4(r1)")
+    s = parse_line("rra.b r12")
     assert s is not None
     code = emitter.emit_statement(s)
-    assert "@__m2h_rrc" in code
+    assert "@__m2h_rra_b" in code
+
+    s = parse_line("rrc 4(r1)")
+    assert s is not None
+    with pytest.raises(ValueError, match="Unsupported mnemonic: 'rrc'"):
+        emitter.emit_statement(s)
 
     s = parse_line("invalid_mnemonic r1")
     assert s is not None
     with pytest.raises(ValueError, match="Unsupported mnemonic"):
         emitter.emit_statement(s)
+
+
+def test_emit_program_clrc_rrc_and_flag_validation() -> None:
+    # Valid clrc + rrc logical right shift idiom (emitted by msp430-gcc as CLRC { RRC.W)
+    emitter = HackEmitter(include_crt0=False)
+    asm = emitter.emit_program(parse_assembly("L0: clrc\nrrc.w 4(r1)\n"))
+    assert "(L0)" in asm
+    assert "// clrc" in asm
+    assert "@__m2h_rrc" in asm
+    assert "(__m2h_rrc)" in asm
+
+    # Valid bit + jeq, cmp + jeq + jl, tst + jge
+    asm_cmp = emitter.emit_program(
+        parse_assembly(
+            """
+            .text
+            main:
+            bit.w #1, r12
+            jeq .L1
+            cmp.w r13, r12
+            jeq .L1
+            jl .L1
+            tst.w r12
+            jge .L1
+            .L1:
+            rra.b r12
+            ret
+            """
+        )
+    )
+    assert "(__m2h_rra_b)" in asm_cmp
+
+    # Rejected cases: standalone clrc, trailing clrc, label between clrc and rrc, clrc with operand
+    for bad_src in (
+        "clrc\nmov.w r12, r13\n",
+        "clrc\n",
+        "clrc\n.L1: rrc.w r12\n",
+        "clrc r12\nrrc.w r12\n",
+        "rrc.w r12\n",
+        "bit.w #1, r12\njc .L1\n",
+        "cmp.w r13, r12\njl .L1\njeq .L2\n",
+        "add.w r13, r12\njc .L1\n",
+        "mov.w r13, r12\njeq .L1\n",
+    ):
+        with pytest.raises(ValueError):
+            HackEmitter(include_crt0=False).emit_program(parse_assembly(bad_src))
 
 
 def test_emit_program() -> None:

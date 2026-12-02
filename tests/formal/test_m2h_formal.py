@@ -151,6 +151,28 @@ def test_m2h_emitter_formal_vectors() -> None:
             got = emitter.emit_statement(stmt)
             assert got == exp_joined.split("\\n"), f"INSTR {asm_line!r}"
             checked += 1
+        elif kind == "INSTR_ERR":
+            _, asm_line = parts
+            stmt = parse_line(asm_line)
+            assert stmt is not None
+            emitter.call_counter = 0
+            with pytest.raises(ValueError):
+                emitter.emit_statement(stmt)
+            checked += 1
+        elif kind == "PROG":
+            _, name, status, src_joined = parts[:4]
+            stmts = parse_assembly("\n".join(src_joined.split("\\n")))
+            prog_emitter = HackEmitter(include_crt0=False)
+            if status == "ERR":
+                with pytest.raises(ValueError):
+                    prog_emitter.emit_program(stmts)
+            else:
+                exp_joined = parts[4]
+                got_prog = prog_emitter.emit_program(stmts).splitlines()
+                # Strip auto-linked runtime library suffix when comparing emitted statement lines
+                exp_lines = exp_joined.split("\\n")
+                assert got_prog[: len(exp_lines)] == exp_lines, f"PROG {name}"
+            checked += 1
         elif kind == "CRT0":
             _, stack_start, entry, exp_joined = parts
             got = generate_crt0(int(stack_start), entry)
@@ -311,6 +333,7 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
 
     rrc_rom = _build_shift_rom("__m2h_rrc")
     rra_rom = _build_shift_rom("__m2h_rra")
+    rra8_rom = _build_shift_rom("__m2h_rra_b")
 
     checked = 0
     for line in lines:
@@ -369,6 +392,12 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
             x, exp = int(parts[1], 16), int(parts[2], 16)
             ram = _run_hack_vm(rra_rom, {12: x})
             assert ram.get(12, 0) == exp, f"RRA {x:#06x}"
+            checked += 1
+
+        elif kind == "RRA8":
+            x, exp = int(parts[1], 16), int(parts[2], 16)
+            ram = _run_hack_vm(rra8_rom, {12: x})
+            assert ram.get(12, 0) == exp, f"RRA8 {x:#06x}"
             checked += 1
 
         elif kind == "SLL":

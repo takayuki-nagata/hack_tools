@@ -163,7 +163,7 @@ def epilogSymbols : List String :=
   [ "__mspabi_func_epilog_1", "__mspabi_func_epilog_2", "__mspabi_func_epilog_3"
   , "__mspabi_func_epilog_4", "__mspabi_func_epilog_5", "__mspabi_func_epilog_6"
   , "__mspabi_func_epilog_7" ]
-def shiftSymbols : List String := ["__m2h_rrc", "__m2h_rra"]
+def shiftSymbols : List String := ["__m2h_rrc", "__m2h_rra", "__m2h_rra_b"]
 def sllSymbols : List String := ["__mspabi_slli", "__ashlhi3"]
 
 /-- Pure specification of which runtime routine groups are linked for a symbol set. -/
@@ -237,7 +237,8 @@ def remi16 (a b : BitVec 16) : BitVec 16 :=
   let r := (udivmod16 aAbs bAbs).2
   if a.msb then -r else r
 
-/-- Exact 15-iteration logical right shift 1 bit matching `__m2h_rrc` (`runtime.py`). -/
+/-- Exact 15-iteration logical right shift 1 bit matching `__m2h_rrc` (`runtime.py`),
+    used exclusively for the MSP430 GCC `clrc; rrc` logical-right-shift idiom (NOT carry-in rotate). -/
 def rrc16Loop : Nat → BitVec 16 → BitVec 16 → BitVec 16 → BitVec 16 → BitVec 16
   | 0, _, _, _, res => res
   | n + 1, x, dmask, smask, res =>
@@ -247,10 +248,16 @@ def rrc16Loop : Nat → BitVec 16 → BitVec 16 → BitVec 16 → BitVec 16 → 
 def rrc16 (x : BitVec 16) : BitVec 16 :=
   rrc16Loop 15 x 1#16 2#16 0#16
 
-/-- Exact 15-iteration arithmetic right shift 1 bit matching `__m2h_rra` (`runtime.py`). -/
+/-- Exact 15-iteration 16-bit arithmetic right shift 1 bit matching `__m2h_rra` (`runtime.py`). -/
 def rra16 (x : BitVec 16) : BitVec 16 :=
   let base := rrc16Loop 15 x 1#16 2#16 0#16
   if x.msb then base ||| (~~~(32767#16)) else base
+
+/-- Exact 8-bit arithmetic right shift 1 bit (zero-extended to 16 bits) matching `__m2h_rra_b` (`runtime.py`). -/
+def rra8 (x : BitVec 16) : BitVec 16 :=
+  let b := x &&& 0x00FF#16
+  let base := rrc16Loop 15 b 1#16 2#16 0#16
+  if (b &&& 0x0080#16) != 0#16 then base ||| 0x0080#16 else base
 
 /-- Logical shift left matching `__mspabi_slli` (`runtime.py`).
     If `n` is non-positive as signed 16-bit (`n == 0` or `n.msb`), returns `x`. -/
@@ -486,10 +493,17 @@ theorem rrc16_correct (x : BitVec 16) :
   simp only [rrc16, rrc16Loop]
   bv_decide
 
-/-- `__m2h_rra` computes exact 1-bit arithmetic right shift `x.sshiftRight 1` for all `x : BitVec 16`. -/
+/-- `__m2h_rra` computes exact 1-bit 16-bit arithmetic right shift `x.sshiftRight 1` for all `x : BitVec 16`. -/
 theorem rra16_correct (x : BitVec 16) :
     rra16 x = x.sshiftRight 1 := by
   simp only [rra16, rrc16Loop]
+  bv_decide
+
+/-- `__m2h_rra_b` computes exact 1-bit 8-bit arithmetic right shift (zero-extended to 16 bits)
+    for all `x : BitVec 16`. -/
+theorem rra8_correct (x : BitVec 16) :
+    rra8 x = ((x.truncate 8).sshiftRight 1).zeroExtend 16 := by
+  simp only [rra8, rrc16Loop]
   bv_decide
 
 /-- `sll16Loop k x = x <<< k` for all `k : Nat` and `x : BitVec 16`. -/

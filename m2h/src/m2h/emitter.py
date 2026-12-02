@@ -237,7 +237,7 @@ class HackEmitter:
 
         raise ValueError(f"Cannot store into operand type: {op.op_type}")
 
-    def emit_statement(self, stmt: Statement) -> list[str]:
+    def emit_statement(self, stmt: Statement, *, allow_rrc: bool = False) -> list[str]:
         """Translate a single Statement into Hack assembly instructions."""
         out: list[str] = []
 
@@ -635,10 +635,10 @@ class HackEmitter:
             out.extend(["@SP", "A=M", "D=M", "@SP", "M=M+1", "M=M+1", "A=D", "0;JMP"])
             return out
 
-        # 20. rla dst / rlc dst (dst = dst + dst / left shift 1 bit)
-        if mn in ("rla", "rlc"):
+        # 20. rla dst (dst = dst + dst / arithmetic left shift 1 bit)
+        if mn == "rla":
             if len(ops) != 1:
-                raise ValueError(f"{mn} requires 1 operand, got {len(ops)}")
+                raise ValueError(f"rla requires 1 operand, got {len(ops)}")
             dst = ops[0]
             if not is_byte and dst.op_type == OperandType.REGISTER:
                 sym = reg_to_hack_symbol(dst.value)
@@ -650,12 +650,12 @@ class HackEmitter:
             out.extend(self.emit_store_operand(dst))
             return out
 
-        # 21. rra dst / rrc dst (right shift 1 bit)
-        if mn in ("rra", "rrc"):
+        # 21. rra dst (arithmetic right shift 1 bit) and clrc+rrc (logical right shift 1 bit)
+        if mn == "rra" or (mn == "rrc" and allow_rrc):
             if len(ops) != 1:
                 raise ValueError(f"{mn} requires 1 operand, got {len(ops)}")
             dst = ops[0]
-            helper_sym = f"__m2h_{mn}"
+            helper_sym = "__m2h_rra_b" if (mn == "rra" and is_byte) else f"__m2h_{mn}"
             ret_label = self.next_return_label()
             out.extend(self.emit_load_operand(dst, is_byte=is_byte))
             out.extend(["@__M2H_LIB_IN", "M=D"])
@@ -696,9 +696,9 @@ class HackEmitter:
             out.extend(["A=D", "0;JMP"])
             return out
 
-        # 23. Condition / Status flags and NOP (clrc, setc, clrn, setn, clrz, setz, dint, eint, nop)
-        if mn in ("clrc", "setc", "clrn", "setn", "clrz", "setz", "dint", "eint", "nop"):
-            out.append(f"// {mn}")
+        # 23. NOP (carry/status flag instructions such as clrc/setc/rlc/standalone rrc are rejected)
+        if mn == "nop":
+            out.append("// nop")
             return out
 
         raise ValueError(f"Unsupported mnemonic: '{mn}' on line {stmt.line_number}")
@@ -715,8 +715,10 @@ class HackEmitter:
 
         referenced_symbols: set[str] = set()
         for stmt in statements:
-            if stmt.mnemonic in ("rra", "rrc"):
-                referenced_symbols.add(f"__m2h_{stmt.mnemonic}")
+            if stmt.mnemonic == "rra":
+                referenced_symbols.add("__m2h_rra_b" if stmt.is_byte else "__m2h_rra")
+            elif stmt.mnemonic == "rrc":
+                referenced_symbols.add("__m2h_rrc")
             for op in stmt.operands:
                 if op.value:
                     referenced_symbols.add(op.value.strip())
@@ -724,10 +726,82 @@ class HackEmitter:
                 for arg in stmt.directive_args:
                     referenced_symbols.add(arg.strip())
 
+        carry_cleared = False
+        cmp_vars_valid = False
+        d_has_diff = False
+
         for stmt in statements:
-            emitted = self.emit_statement(stmt)
-            if emitted:
-                lines.extend(emitted)
+            if stmt.label:
+                if carry_cleared:
+                    raise ValueError(
+                        f"Unsupported 'clrc' not immediately followed by 'rrc' "
+                        f"on line {stmt.line_number}"
+                    )
+                cmp_vars_valid = False
+                d_has_diff = False
+
+            mn = stmt.mnemonic
+            if mn is None:
+                emitted = self.emit_statement(stmt)
+                if emitted:
+                    lines.extend(emitted)
+                continue
+
+            if carry_cleared:
+                if mn != "rrc":
+                    raise ValueError(
+                        f"Unsupported standalone 'clrc' not immediately followed by 'rrc' "
+                        f"on line {stmt.line_number}"
+                    )
+                lines.extend(self.emit_statement(stmt, allow_rrc=True))
+                carry_cleared = False
+                cmp_vars_valid = False
+                d_has_diff = False
+                continue
+
+            if mn == "clrc":
+                if stmt.operands:
+                    raise ValueError(f"clrc takes no operands, got {len(stmt.operands)}")
+                if stmt.label:
+                    lines.append(f"({sanitize_symbol(stmt.label)})")
+                lines.append("// clrc")
+                carry_cleared = True
+                cmp_vars_valid = False
+                d_has_diff = False
+                continue
+
+            if mn in ("jeq", "jz", "jne", "jnz", "jn"):
+                if not d_has_diff:
+                    raise ValueError(
+                        f"Conditional jump '{mn}' without valid preceding cmp/tst/bit "
+                        f"on line {stmt.line_number}"
+                    )
+                lines.extend(self.emit_statement(stmt))
+                continue
+
+            if mn in ("jge", "jl", "jhs", "jc", "jlo", "jnc"):
+                if not cmp_vars_valid:
+                    raise ValueError(
+                        f"Conditional jump '{mn}' without valid preceding cmp/tst "
+                        f"on line {stmt.line_number}"
+                    )
+                lines.extend(self.emit_statement(stmt))
+                d_has_diff = False
+                continue
+
+            lines.extend(self.emit_statement(stmt))
+            if mn in ("cmp", "tst"):
+                cmp_vars_valid = True
+                d_has_diff = True
+            elif mn == "bit":
+                cmp_vars_valid = False
+                d_has_diff = True
+            else:
+                cmp_vars_valid = False
+                d_has_diff = False
+
+        if carry_cleared:
+            raise ValueError("Unsupported trailing 'clrc' without following 'rrc'")
 
         from m2h.runtime import get_required_runtime_routines
 

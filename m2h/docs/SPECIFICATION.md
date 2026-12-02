@@ -242,6 +242,8 @@ Offsets in $[-32768, 65535]$ are normalized via `BitVec.ofInt 16 n`:
 
 ## 5. Instruction Transpilation Rules
 
+> **Scope & Semantics Note**: `m2h` (and its Lean 4 model `HackToolsFormal.M2h`) defines a custom operational semantics for the supported MSP430 subset emitted by `msp430-gcc -mcpu=msp430`. It does **not** model a hardware MSP430 status register (`SR` / `C`/`Z`/`N`/`V` flags), and equivalence to the full MSP430 ISA specification is out of scope. Carry/flag-dependent instructions (`rlc`, `setc`, `clrn`, `setn`, `clrz`, `setz`, `dint`, `eint`, standalone `clrc`, standalone `rrc`, and conditional jumps not preceded by a valid `cmp`/`tst`/`bit`) are explicitly rejected.
+
 | MSP430 Instruction | Meaning | Hack Assembly Mapping |
 | :--- | :--- | :--- |
 | `mov[.w/.b] src, dst` | `dst = mask(src)` | Load `src` into `D` ($\to$ `@255; D=D&A` if `.b`) $\to$ Store `D` into `dst` |
@@ -250,34 +252,35 @@ Offsets in $[-32768, 65535]$ are normalized via `BitVec.ofInt 16 n`:
 | `and[.w/.b] src, dst` | `dst = mask(dst & src)` | Register `.w`: Load `src` $\to$ `@dst; M=D&M`; General/Byte: via `@__M2H_TMP_VAL` |
 | `bis[.w/.b] src, dst` | `dst = mask(dst \| src)` | Register `.w`: Load `src` $\to$ `@dst; M=D\|M`; General/Byte: via `@__M2H_TMP_VAL` |
 | `bic[.w/.b] src, dst` | `dst = mask(dst & ~src)` | Load `src` $\to$ `D=!D` $\to$ bitwise AND with `dst` |
-| `xor[.w/.b] src, dst` | `dst = mask(dst ^ src)` | Synthesized via De Morgan identity `(src & ~dst) \| (~src & dst)` using `@__M2H_TMP_SRC`, `@__M2H_TMP_DST`, `@__M2H_TMP_PART` |
-| `clr[.w/.b] dst` | `dst = 0` | Register: `@dst; M=0`; General: `D=0` $\to$ Store `D` into `dst` |
+| `xor[.w/.b] src, dst` | `dst = mask(dst ^ src)` | Synthesized via `(a \| b) & ~(a & b)` using `@__M2H_TMP_A`, `@__M2H_TMP_B`, `@__M2H_TMP_OR` |
+| `clr[.w/.b] dst` | `dst = 0` | `@0; D=A` $\to$ Store `D` into `dst` |
 | `inc[.w/.b] dst` | `dst = mask(dst + 1)` | Register `.w`: `@dst; M=M+1`; General/Byte: Load `dst` $\to$ `D=D+1` ($\to$ mask if `.b`) $\to$ Store `dst` |
-| `incd[.w/.b] dst` | `dst = mask(dst + 2)` | Register `.w`: `@dst; M=M+1; M=M+1`; General/Byte: Load `dst` $\to$ `D=D+1; D=D+1` ($\to$ mask if `.b`) $\to$ Store `dst` |
+| `incd[.w/.b] dst` | `dst = mask(dst + 2)` | Register `.w`: `@dst; M=M+1; @dst; M=M+1`; General/Byte: Load `dst` $\to$ `D=D+1; D=D+1` ($\to$ mask if `.b`) $\to$ Store `dst` |
 | `dec[.w/.b] dst` | `dst = mask(dst - 1)` | Register `.w`: `@dst; M=M-1`; General/Byte: Load `dst` $\to$ `D=D-1` ($\to$ mask if `.b`) $\to$ Store `dst` |
-| `decd[.w/.b] dst` | `dst = mask(dst - 2)` | Register `.w`: `@dst; M=M-1; M=M-1`; General/Byte: Load `dst` $\to$ `D=D-1; D=D-1` ($\to$ mask if `.b`) $\to$ Store `dst` |
+| `decd[.w/.b] dst` | `dst = mask(dst - 2)` | Register `.w`: `@dst; M=M-1; @dst; M=M-1`; General/Byte: Load `dst` $\to$ `D=D-1; D=D-1` ($\to$ mask if `.b`) $\to$ Store `dst` |
 | `inv[.w/.b] dst` | `dst = mask(~dst)` | Register `.w`: `@dst; M=!M`; General/Byte: Load `dst` $\to$ `D=!D` ($\to$ mask if `.b`) $\to$ Store `dst` |
 | `neg[.w/.b] dst` | `dst = mask(-dst)` | Register `.w`: `@dst; M=-M`; General/Byte: Load `dst` $\to$ `D=-D` ($\to$ mask if `.b`) $\to$ Store `dst` |
 | `tst[.w/.b] dst` | Compare `dst` with `0` | Clear `__M2H_CMP_SRC = 0`, load `dst` ($\to$ mask if `.b`) into `__M2H_CMP_DST`, `__M2H_CMP_DIFF`, and `D` |
 | `cmp[.w/.b] src, dst` | Compare `dst` with `src` | Record `mask(src)` in `__M2H_CMP_SRC`, `mask(dst)` in `__M2H_CMP_DST`, and `dst - src` in `__M2H_CMP_DIFF` and `D` |
-| `bit[.w/.b] src, dst` | Test `dst & src` | Compute `mask(dst & src)` into `D` and record `__M2H_CMP_SRC = 0`, `__M2H_CMP_DST = D`, `__M2H_CMP_DIFF = D` |
-| `jeq / jz label` | Jump if `dst == src` | `@label; D;JEQ` |
-| `jne / jnz label` | Jump if `dst != src` | `@label; D;JNE` |
-| `jl / jn label` | Jump if `dst <s src` (signed) | Evaluate branchless signed predicate `sltFormula(dst, src) = (dst & ~src) \| ((dst \| ~src) & diff)` into `D` $\to$ `@label; D;JLT` $\to$ restore `D = __M2H_CMP_DIFF` |
-| `jge label` | Jump if `dst ≥s src` (signed) | Evaluate `sltFormula(dst, src)` into `D` $\to$ `@label; D;JGE` $\to$ restore `D = __M2H_CMP_DIFF` |
-| `jlo / jnc label` | Jump if `dst <u src` (unsigned) | Evaluate branchless unsigned borrow `ultFormula(dst, src) = (~dst & src) \| ((~dst \| src) & diff)` into `D` $\to$ `@label; D;JLT` $\to$ restore `D = __M2H_CMP_DIFF` |
-| `jhs / jc label` | Jump if `dst ≥u src` (unsigned) | Evaluate `ultFormula(dst, src)` into `D` $\to$ `@label; D;JGE` $\to$ restore `D = __M2H_CMP_DIFF` |
+| `bit[.w/.b] src, dst` | Test `dst & src` | Compute `mask(dst & src)` into `D` (supports following `jeq`/`jz`/`jne`/`jnz`/`jn`; does not populate `__M2H_CMP_*`) |
+| `jeq / jz label` | Jump if `D == 0` | `@label; D;JEQ` (requires valid `D` from `cmp`/`tst`/`bit`) |
+| `jne / jnz label` | Jump if `D != 0` | `@label; D;JNE` (requires valid `D` from `cmp`/`tst`/`bit`) |
+| `jn label` | Jump if `D <s 0` | `@label; D;JLT` (requires valid `D` from `cmp`/`tst`/`bit`) |
+| `jl label` | Jump if `dst <s src` (signed) | Evaluate `sltFormula(dst, src) = (dst & ~src) \| ((dst \| ~src) & diff)` into `D` $\to$ `@label; D;JLT` (requires `cmp`/`tst`; overwrites `D`) |
+| `jge label` | Jump if `dst ≥s src` (signed) | Evaluate `sltFormula(dst, src)` into `D` $\to$ `@label; D;JGE` (requires `cmp`/`tst`; overwrites `D`) |
+| `jlo / jnc label` | Jump if `dst <u src` (unsigned) | Evaluate `ultFormula(dst, src) = (~dst & src) \| ((~dst \| src) & diff)` into `D` $\to$ `@label; D;JLT` (requires `cmp`/`tst`; overwrites `D`) |
+| `jhs / jc label` | Jump if `dst ≥u src` (unsigned) | Evaluate `ultFormula(dst, src)` into `D` $\to$ `@label; D;JGE` (requires `cmp`/`tst`; overwrites `D`) |
 | `jmp label` | Unconditional jump | `@label; 0;JMP` |
 | `push src` | Push to stack ($\text{SP} \gets \text{SP} - 2$) | Load `src` into `D` $\to$ `@SP; M=M-1; M=M-1; A=M; M=D` |
 | `pop dst` | Pop from stack ($\text{SP} \gets \text{SP} + 2$) | `@SP; A=M; D=M; @SP; M=M+1; M=M+1` $\to$ Store `D` into `dst` |
 | `call #fn` / `call fn` | Direct subroutine call | `@__RET_LBL_N; D=A; @SP; M=M-1; M=M-1; A=M; M=D; @fn; 0;JMP; (__RET_LBL_N)` |
 | `call Rn` | Indirect subroutine call | `@__RET_LBL_N; D=A; @SP; M=M-1; M=M-1; A=M; M=D; @Rn; A=M; 0;JMP; (__RET_LBL_N)` |
 | `ret` | Return from subroutine | `@SP; A=M; D=M; @SP; M=M+1; M=M+1; A=D; 0;JMP` |
-| `rla dst` / `rlc dst` | Arithmetic left shift 1 bit (`dst += dst`) | Register: `@dst; D=M; @dst; M=D+M` / Non-register: Load `dst` $\to$ `@__M2H_TMP_VAL; M=D; D=D+M` $\to$ Store `dst` |
-| `rra dst` | Arithmetic right shift 1 bit | Via `__m2h_rra` runtime helper |
-| `rrc dst` | Logical right shift 1 bit | Via `__m2h_rrc` runtime helper |
+| `rla dst` | Arithmetic left shift 1 bit (`dst += dst`) | Register: `@dst; D=M; @dst; M=D+M` / Non-register: Load `dst` $\to$ `@__M2H_TMP_VAL; M=D; D=D+M` $\to$ Store `dst` |
+| `rra.w dst` / `rra.b dst` | Arithmetic right shift 1 bit (16-bit / 8-bit sign-extending) | Via `__m2h_rra` (`.w`) or `__m2h_rra_b` (`.b`, preserves bit 7) runtime helper |
+| `clrc; rrc dst` | Logical right shift 1 bit (`msp430-gcc` idiom `CLRC { RRC`) | `// clrc` followed by `__m2h_rrc` runtime helper (standalone `clrc` or `rrc` is rejected) |
 | `br dst` | Unconditional branch to target | Register: `@Rn; A=M; 0;JMP`; Immediate/Absolute: `@sym; 0;JMP`; Other: Load `dst` $\to$ `A=D; 0;JMP` |
-| `clrc`, `setc`, `clrn`, `setn`, `clrz`, `setz`, `dint`, `eint`, `nop` | Status flags & no-op | Emitted as comments (`// {mnemonic}`) |
+| `nop` | No-op | Emitted as comment (`// nop`) |
 
 ---
 
@@ -299,9 +302,10 @@ The `m2h` transpiler includes a zero-dependency built-in software runtime librar
 ### 2. Shift Routines
 - **Variable Logical Left Shift (`__mspabi_slli`, `__ashlhi3`)**:
   Shifts `R12` left by `R13` bits dynamically (`R12 = R12 << R13`, proven in `sll16_correct`).
-- **1-Bit Right Shift (`__m2h_rrc`, `__m2h_rra`)**:
-  - `__m2h_rrc`: Logical right shift 1 bit with zero MSB insertion (`x >>> 1`, proven in `rrc16_correct`).
-  - `__m2h_rra`: Arithmetic right shift 1 bit with sign bit preservation (`x.sshiftRight 1`, proven in `rra16_correct`).
+- **1-Bit Right Shift (`__m2h_rrc`, `__m2h_rra`, `__m2h_rra_b`)**:
+  - `__m2h_rrc`: Logical right shift 1 bit with zero MSB insertion (`x >>> 1`, proven in `rrc16_correct`, used for the `clrc; rrc` idiom).
+  - `__m2h_rra`: 16-bit arithmetic right shift 1 bit with bit-15 sign preservation (`x.sshiftRight 1`, proven in `rra16_correct`).
+  - `__m2h_rra_b`: 8-bit arithmetic right shift 1 bit with bit-7 sign preservation and zero-extension to 16 bits (`((x.truncate 8).sshiftRight 1).zeroExtend 16`, proven in `rra8_correct`).
 
 ### 3. Function Epilogue Helpers (`__mspabi_func_epilog_1` .. `7`)
 When GCC compiles with `-O2`, multi-register function epilogues jump to cascaded pop routines (`execEpilog`):

@@ -46,6 +46,7 @@ def test_generate_shift_routines() -> None:
     lines = generate_shift_routines()
     assert "(__m2h_rrc)" in lines
     assert "(__m2h_rra)" in lines
+    assert "(__m2h_rra_b)" in lines
     assert "@__M2H_LIB_RES" in lines
 
 

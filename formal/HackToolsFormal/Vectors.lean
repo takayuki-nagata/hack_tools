@@ -198,6 +198,12 @@ def genM2hParserVectors : List String := Id.run do
       let wTag := match stmt.width with | .word => "W" | .byte => "B"
       let opTags := String.intercalate "," (stmt.operands.map (fun o => s!"{o.opType.toTag}:{o.value}"))
       out := out ++ [s!"LINE|{rawLine}|OK|{lbl}|{mn}|{wTag}|{opTags}"]
+  out := out ++
+    [ s!"COUNT|REG|{regs.length}"
+    , s!"COUNT|SYM|{syms.length}"
+    , s!"COUNT|IMM|{imms.length}"
+    , s!"COUNT|OP|{ops.length}"
+    , s!"COUNT|LINE|{lineCases.length}" ]
   return out
 
 /-! ### 4. `m2h` Emitter Vectors (`m2h_emitter.vec`) -/
@@ -369,6 +375,13 @@ def genM2hEmitterVectors : Except String (List String) := do
     | none => throw s!"genM2hEmitterVectors: expected some for labeledCase '{asmLine}'"
 
   out := out ++ [s!"CRT0\t16384\tmain\t{joinLines (generateCrt0 16384 "main")}"]
+  out := out ++
+    [ s!"COUNT\tLOAD\t{loadOps.length}"
+    , s!"COUNT\tSTORE\t{storeOps.length}"
+    , s!"COUNT\tINSTR\t{instrCases.length + labeledCases.length}"
+    , s!"COUNT\tINSTR_ERR\t{rejectedInstrCases.length}"
+    , s!"COUNT\tPROG\t{progCases.length}"
+    , "COUNT\tCRT0\t1" ]
   return out
 
 /-! ### 5. `m2h` Runtime Library & End-to-End Execution Vectors (`m2h_runtime.vec`) -/
@@ -483,6 +496,16 @@ def genM2hRuntimeVectors : List String := Id.run do
   for (name, expR12, asmLines) in e2eCases do
     out := out ++ [s!"E2E|{name}|{hex4 expR12}|{joinLines asmLines}"]
 
+  out := out ++
+    [ s!"COUNT|REQ|{reqSets.length}"
+    , s!"COUNT|MPY|{mpyPairs.length + 25}"
+    , s!"COUNT|UDIV|{udivPairs.length + 25}"
+    , s!"COUNT|SDIV|{sdivPairs.length + 25}"
+    , s!"COUNT|RRC|{boundary16.length + 20}"
+    , s!"COUNT|RRA|{boundary16.length + 20}"
+    , s!"COUNT|RRA8|{boundary16.length + 20}"
+    , s!"COUNT|SLL|{sllCases.length + 15}"
+    , s!"COUNT|E2E|{e2eCases.length}" ]
   return out
 
 end HackToolsFormal.Vectors

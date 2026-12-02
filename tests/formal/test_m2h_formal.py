@@ -58,7 +58,8 @@ def _read_vec_lines(filename: str) -> list[str]:
 
 def test_m2h_parser_formal_vectors() -> None:
     lines = _read_vec_lines("m2h_parser.vec")
-    checked = 0
+    counts: dict[str, int] = {}
+    expected_counts: dict[str, int] = {}
     for line in lines:
         parts = line.split("|")
         kind = parts[0]
@@ -74,15 +75,15 @@ def test_m2h_parser_formal_vectors() -> None:
                         reg_to_hack_symbol(got_norm)
                 else:
                     assert reg_to_hack_symbol(got_norm) == exp_hsym
-            checked += 1
+            counts["REG"] = counts.get("REG", 0) + 1
         elif kind == "SYM":
             _, raw, exp_san = parts
             assert sanitize_symbol(raw) == exp_san
-            checked += 1
+            counts["SYM"] = counts.get("SYM", 0) + 1
         elif kind == "IMM":
             _, raw, exp_imm = parts
             assert normalize_immediate_expr(raw) == exp_imm
-            checked += 1
+            counts["IMM"] = counts.get("IMM", 0) + 1
         elif kind == "OP":
             raw = parts[1]
             status = parts[2]
@@ -95,7 +96,7 @@ def test_m2h_parser_formal_vectors() -> None:
                 assert got.op_type == OP_TYPE_MAP[exp_type], f"parse_operand({raw!r}) type"
                 assert got.value == exp_val, f"parse_operand({raw!r}) value"
                 assert (got.reg or "") == exp_reg, f"parse_operand({raw!r}) reg"
-            checked += 1
+            counts["OP"] = counts.get("OP", 0) + 1
         elif kind == "LINE":
             raw = parts[1]
             status = parts[2]
@@ -115,8 +116,14 @@ def test_m2h_parser_formal_vectors() -> None:
                     assert got_w == exp_w, f"parse_line({raw!r}) width: got {got_w}, exp {exp_w}"
                 got_ops = ",".join(f"{o.op_type.name}:{o.value}" for o in stmt.operands)
                 assert got_ops == exp_ops, f"parse_line({raw!r}) operands"
-            checked += 1
-    assert checked > 0
+            counts["LINE"] = counts.get("LINE", 0) + 1
+        elif kind == "COUNT":
+            _, target_kind, exp_n = parts
+            expected_counts[target_kind] = int(exp_n)
+        else:
+            pytest.fail(f"Unknown m2h_parser.vec record kind: {kind!r}")
+    assert expected_counts and counts == expected_counts
+    assert all(v > 0 for v in counts.values())
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +135,8 @@ def test_m2h_emitter_formal_vectors() -> None:
     lines = _read_vec_lines("m2h_emitter.vec")
     emitter = HackEmitter(include_crt0=False)
     counts: dict[str, int] = {}
+    expected_counts: dict[str, int] = {}
+    err_counts: dict[str, int] = {}
     for line in lines:
         parts = line.split("\t")
         kind = parts[0]
@@ -137,24 +146,24 @@ def test_m2h_emitter_formal_vectors() -> None:
             if status == "ERR":
                 with pytest.raises(ValueError):
                     emitter.emit_load_operand(op, is_byte=(is_byte_bit == "1"))
-                counts["LOAD_ERR"] = counts.get("LOAD_ERR", 0) + 1
+                err_counts["LOAD"] = err_counts.get("LOAD", 0) + 1
             else:
                 exp_joined = parts[6]
                 got = emitter.emit_load_operand(op, is_byte=(is_byte_bit == "1"))
                 assert got == exp_joined.split("\\n"), f"LOAD {op}"
-                counts["LOAD_OK"] = counts.get("LOAD_OK", 0) + 1
+            counts["LOAD"] = counts.get("LOAD", 0) + 1
         elif kind == "STORE":
             _, op_tag, val, reg, status = parts[:5]
             op = Operand(OP_TYPE_MAP[op_tag], val, reg if reg else None)
             if status == "ERR":
                 with pytest.raises(ValueError):
                     emitter.emit_store_operand(op)
-                counts["STORE_ERR"] = counts.get("STORE_ERR", 0) + 1
+                err_counts["STORE"] = err_counts.get("STORE", 0) + 1
             else:
                 exp_joined = parts[5]
                 got = emitter.emit_store_operand(op)
                 assert got == exp_joined.split("\\n"), f"STORE {op}"
-                counts["STORE_OK"] = counts.get("STORE_OK", 0) + 1
+            counts["STORE"] = counts.get("STORE", 0) + 1
         elif kind == "INSTR":
             _, asm_line, exp_joined = parts
             stmt = parse_line(asm_line)
@@ -178,7 +187,7 @@ def test_m2h_emitter_formal_vectors() -> None:
             if status == "ERR":
                 with pytest.raises(ValueError):
                     prog_emitter.emit_program(stmts)
-                counts["PROG_ERR"] = counts.get("PROG_ERR", 0) + 1
+                err_counts["PROG"] = err_counts.get("PROG", 0) + 1
             else:
                 exp_joined = parts[4]
                 got_prog = prog_emitter.emit_program(stmts).splitlines()
@@ -199,23 +208,22 @@ def test_m2h_emitter_formal_vectors() -> None:
                 )
                 exp_lines = exp_joined.split("\\n")
                 assert got_body == exp_lines, f"PROG {name}: got {got_body}, expected {exp_lines}"
-                counts["PROG_OK"] = counts.get("PROG_OK", 0) + 1
+            counts["PROG"] = counts.get("PROG", 0) + 1
         elif kind == "CRT0":
             _, stack_start, entry, exp_joined = parts
             got = generate_crt0(int(stack_start), entry)
             assert got == exp_joined.split("\\n")
             counts["CRT0"] = counts.get("CRT0", 0) + 1
+        elif kind == "COUNT":
+            _, target_kind, exp_n = parts
+            expected_counts[target_kind] = int(exp_n)
         else:
             pytest.fail(f"Unknown m2h_emitter.vec record kind: {kind!r}")
-    assert counts["LOAD_OK"] == 20
-    assert counts["LOAD_ERR"] == 2
-    assert counts["STORE_OK"] == 6
-    assert counts["STORE_ERR"] == 3
-    assert counts["INSTR"] == 48
-    assert counts["INSTR_ERR"] == 13
-    assert counts["PROG_OK"] == 9
-    assert counts["PROG_ERR"] == 10
-    assert counts["CRT0"] == 1
+    assert expected_counts and counts == expected_counts
+    assert all(v > 0 for v in counts.values())
+    assert err_counts.get("LOAD", 0) > 0
+    assert err_counts.get("STORE", 0) > 0
+    assert err_counts.get("PROG", 0) > 0
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +388,8 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
     rra_rom = _build_shift_rom("__m2h_rra", generate_shift_routines())
     rra8_rom = _build_shift_rom("__m2h_rra_b", generate_rra_b_routine())
 
-    checked = 0
+    counts: dict[str, int] = {}
+    expected_counts: dict[str, int] = {}
     for line in lines:
         parts = line.split("|")
         kind = parts[0]
@@ -403,13 +412,13 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
             if "(__mspabi_slli)" in routine_lines:
                 got_groups.append("sll")
             assert got_groups == exp_groups, f"REQ {syms}"
-            checked += 1
+            counts["REQ"] = counts.get("REQ", 0) + 1
 
         elif kind == "MPY":
             a, b, exp = int(parts[1], 16), int(parts[2], 16), int(parts[3], 16)
             ram = _run_hack_vm(mpy_rom, {12: a, 13: b})
             assert ram.get(12, 0) == exp, f"MPY {a:#06x} * {b:#06x}"
-            checked += 1
+            counts["MPY"] = counts.get("MPY", 0) + 1
 
         elif kind == "UDIV":
             a, b = int(parts[1], 16), int(parts[2], 16)
@@ -418,7 +427,7 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
             ram_r = _run_hack_vm(remu_rom, {12: a, 13: b})
             assert ram_q.get(12, 0) == exp_q, f"UDIV {a:#06x} / {b:#06x}"
             assert ram_r.get(12, 0) == exp_r, f"UREM {a:#06x} % {b:#06x}"
-            checked += 1
+            counts["UDIV"] = counts.get("UDIV", 0) + 1
 
         elif kind == "SDIV":
             a, b = int(parts[1], 16), int(parts[2], 16)
@@ -427,31 +436,31 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
             ram_r = _run_hack_vm(remi_rom, {12: a, 13: b})
             assert ram_q.get(12, 0) == exp_q, f"SDIV {a:#06x} / {b:#06x}"
             assert ram_r.get(12, 0) == exp_r, f"SREM {a:#06x} % {b:#06x}"
-            checked += 1
+            counts["SDIV"] = counts.get("SDIV", 0) + 1
 
         elif kind == "RRC":
             x, exp = int(parts[1], 16), int(parts[2], 16)
             ram = _run_hack_vm(rrc_rom, {12: x})
             assert ram.get(12, 0) == exp, f"RRC {x:#06x}"
-            checked += 1
+            counts["RRC"] = counts.get("RRC", 0) + 1
 
         elif kind == "RRA":
             x, exp = int(parts[1], 16), int(parts[2], 16)
             ram = _run_hack_vm(rra_rom, {12: x})
             assert ram.get(12, 0) == exp, f"RRA {x:#06x}"
-            checked += 1
+            counts["RRA"] = counts.get("RRA", 0) + 1
 
         elif kind == "RRA8":
             x, exp = int(parts[1], 16), int(parts[2], 16)
             ram = _run_hack_vm(rra8_rom, {12: x})
             assert ram.get(12, 0) == exp, f"RRA8 {x:#06x}"
-            checked += 1
+            counts["RRA8"] = counts.get("RRA8", 0) + 1
 
         elif kind == "SLL":
             x, n, exp = int(parts[1], 16), int(parts[2], 16), int(parts[3], 16)
             ram = _run_hack_vm(sll_rom, {12: x, 13: n})
             assert ram.get(12, 0) == exp, f"SLL {x:#06x} << {n:#06x}"
-            checked += 1
+            counts["SLL"] = counts.get("SLL", 0) + 1
 
         elif kind == "E2E":
             _, name, exp_hex, joined_asm = parts
@@ -464,9 +473,17 @@ def test_m2h_runtime_formal_vectors(tmp_path: Path) -> None:
             assert ram.get(12, 0) == exp_r12, (
                 f"E2E {name}: got R12={ram.get(12, 0):#06x}, expected {exp_r12:#06x}"
             )
-            checked += 1
+            counts["E2E"] = counts.get("E2E", 0) + 1
 
-    assert checked > 0
+        elif kind == "COUNT":
+            _, target_kind, exp_n = parts
+            expected_counts[target_kind] = int(exp_n)
+
+        else:
+            pytest.fail(f"Unknown m2h_runtime.vec record kind: {kind!r}")
+
+    assert expected_counts and counts == expected_counts
+    assert all(v > 0 for v in counts.values())
 
 
 # ---------------------------------------------------------------------------

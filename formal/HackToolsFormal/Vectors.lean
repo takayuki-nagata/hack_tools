@@ -403,6 +403,11 @@ def genM2hRuntimeVectors : List String := Id.run do
     out := out ++ [s!"REQ|{String.intercalate "," rs}|{String.intercalate "," groups}"]
 
   let mut g := Prng.init 0xCAFEBABE
+  let nRandMpy := 25
+  let nRandUdiv := 25
+  let nRandSdiv := 25
+  let nRandShift := 20
+  let nRandSll := 15
 
   -- Multiplication (boundary pairs + PRNG pairs)
   let mpyPairs : List (BitVec 16 × BitVec 16) :=
@@ -411,7 +416,7 @@ def genM2hRuntimeVectors : List String := Id.run do
       (0x0100#16, 0x0100#16), (0x1234#16, 0x5678#16) ]
   for (a, b) in mpyPairs do
     out := out ++ [s!"MPY|{hex4 a}|{hex4 b}|{hex4 (mpy16 a b)}"]
-  for _ in List.range 25 do
+  for _ in List.range nRandMpy do
     let (a, g1) := g.nextBv16
     let (b, g2) := g1.nextBv16
     g := g2
@@ -425,7 +430,7 @@ def genM2hRuntimeVectors : List String := Id.run do
   for (a, b) in udivPairs do
     let (q, r) := udivmod16 a b
     out := out ++ [s!"UDIV|{hex4 a}|{hex4 b}|{hex4 q}|{hex4 r}"]
-  for _ in List.range 25 do
+  for _ in List.range nRandUdiv do
     let (a, g1) := g.nextBv16
     let (b, g2) := g1.nextBv16
     g := g2
@@ -440,7 +445,7 @@ def genM2hRuntimeVectors : List String := Id.run do
       (0x8000#16, 2#16), (0x8000#16, -2#16), (0x8000#16, 1#16), (0x8000#16, 7#16) ]
   for (a, b) in sdivPairs do
     out := out ++ [s!"SDIV|{hex4 a}|{hex4 b}|{hex4 (divi16 a b)}|{hex4 (remi16 a b)}"]
-  for _ in List.range 25 do
+  for _ in List.range nRandSdiv do
     let (a, g1) := g.nextBv16
     let (b, g2) := g1.nextBv16
     g := g2
@@ -451,7 +456,7 @@ def genM2hRuntimeVectors : List String := Id.run do
     out := out ++ [s!"RRC|{hex4 x}|{hex4 (rrc16 x)}"]
     out := out ++ [s!"RRA|{hex4 x}|{hex4 (rra16 x)}"]
     out := out ++ [s!"RRA8|{hex4 x}|{hex4 (rra8 x)}"]
-  for _ in List.range 20 do
+  for _ in List.range nRandShift do
     let (x, g1) := g.nextBv16
     g := g1
     out := out ++ [s!"RRC|{hex4 x}|{hex4 (rrc16 x)}"]
@@ -464,7 +469,7 @@ def genM2hRuntimeVectors : List String := Id.run do
       (0x1234#16, 4#16), (0xABCD#16, 0#16), (0xABCD#16, 0xFFFF#16), (0x8001#16, 1#16) ]
   for (x, n) in sllCases do
     out := out ++ [s!"SLL|{hex4 x}|{hex4 n}|{hex4 (sll16 x n)}"]
-  for _ in List.range 15 do
+  for _ in List.range nRandSll do
     let (x, g1) := g.nextBv16
     let (shiftN, g2) := g1.nextNat 18
     g := g2
@@ -503,13 +508,13 @@ def genM2hRuntimeVectors : List String := Id.run do
 
   out := out ++
     [ s!"COUNT|REQ|{reqSets.length}"
-    , s!"COUNT|MPY|{mpyPairs.length + 25}"
-    , s!"COUNT|UDIV|{udivPairs.length + 25}"
-    , s!"COUNT|SDIV|{sdivPairs.length + 25}"
-    , s!"COUNT|RRC|{boundary16.length + 20}"
-    , s!"COUNT|RRA|{boundary16.length + 20}"
-    , s!"COUNT|RRA8|{boundary16.length + 20}"
-    , s!"COUNT|SLL|{sllCases.length + 15}"
+    , s!"COUNT|MPY|{mpyPairs.length + nRandMpy}"
+    , s!"COUNT|UDIV|{udivPairs.length + nRandUdiv}"
+    , s!"COUNT|SDIV|{sdivPairs.length + nRandSdiv}"
+    , s!"COUNT|RRC|{boundary16.length + nRandShift}"
+    , s!"COUNT|RRA|{boundary16.length + nRandShift}"
+    , s!"COUNT|RRA8|{boundary16.length + nRandShift}"
+    , s!"COUNT|SLL|{sllCases.length + nRandSll}"
     , s!"COUNT|E2E|{e2eCases.length}" ]
   return out
 

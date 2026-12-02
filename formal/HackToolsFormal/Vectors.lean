@@ -227,7 +227,9 @@ def genM2hEmitterVectors : List String := Id.run do
     , ({ opType := .indexed, value := "-1", reg := some "r4" }, false)
     , ({ opType := .indexed, value := "-4", reg := some "r4" }, false)
     , ({ opType := .indexed, value := "-32768", reg := some "r4" }, false)
-    , ({ opType := .absolute, value := "g_var" }, false) ]
+    , ({ opType := .absolute, value := "g_var" }, false)
+    , ({ opType := .register, value := "r0" }, false)
+    , ({ opType := .indexed, value := "0", reg := some "r0" }, false) ]
   for (op, isByte) in loadOps do
     match emitLoadOperand op (if isByte then .byte else .word) with
     | some lines =>
@@ -242,7 +244,9 @@ def genM2hEmitterVectors : List String := Id.run do
     , { opType := .indexed, value := "4", reg := some "r1" }
     , { opType := .indexed, value := "-32768", reg := some "r4" }
     , { opType := .absolute, value := "g_var" }
-    , { opType := .immediate, value := "42" } ]
+    , { opType := .immediate, value := "42" }
+    , { opType := .register, value := "r0" }
+    , { opType := .indexed, value := "0", reg := some "r0" } ]
   for op in storeOps do
     match emitStoreOperand op with
     | some lines =>
@@ -310,7 +314,10 @@ def genM2hEmitterVectors : List String := Id.run do
     , ("clrz", "clrz", .word, [])
     , ("setz", "setz", .word, [])
     , ("dint", "dint", .word, [])
-    , ("eint", "eint", .word, []) ]
+    , ("eint", "eint", .word, [])
+    , ("mov r0, r4", "mov", .word, [{ opType := .register, value := "r0" }, { opType := .register, value := "r4" }])
+    , ("mov r4, pc", "mov", .word, [{ opType := .register, value := "r4" }, { opType := .register, value := "r0" }])
+    , ("mov 0(r0), r4", "mov", .word, [{ opType := .indexed, value := "0", reg := some "r0" }, { opType := .register, value := "r4" }]) ]
   for (asmLine, mn, w, ops) in rejectedInstrCases do
     match emitInstr mn ops 0 w with
     | none => out := out ++ [s!"INSTR_ERR\t{asmLine}"]

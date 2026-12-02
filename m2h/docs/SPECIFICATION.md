@@ -295,7 +295,7 @@ The `m2h` transpiler includes a zero-dependency built-in software runtime librar
   - Return value: `R12` (product).
   - Return convention: pops return address with 2-word stack stride (`@SP; A=M; D=M; @SP; M=M+1; M=M+1; A=D; 0;JMP`).
 - **Division & Modulo (`__m2h_udivmod`, `__mspabi_divi`, `__divhi3`, `__mspabi_divu`, `__udivhi3`, `__mspabi_remi`, `__modhi3`, `__mspabi_remu`, `__umodhi3`)**:
-  Performs 16-iteration shift-and-subtract restoring unsigned division (`udivmod16`) using unsigned borrow comparison (`ultFormula`) so full 16-bit dividends and divisors (including `0x8000 = -32768` and `0x8000..0xFFFF`) are handled without signed 15-bit overflow (proven in `divu16_mul_add_remu16`, `remu16_lt_divisor`, and `divi16_mul_add_remi16`).
+  Performs 16-iteration shift-and-subtract restoring unsigned division (`udivmod16`) using unsigned borrow comparison (`ultFormula`) so full 16-bit dividends and divisors (including `0x8000 = -32768` and `0x8000..0xFFFF`) are handled without signed 15-bit overflow, implementing C99 truncated division for signed operands (proven in `divu16_eq_udiv`, `remu16_eq_umod`, `divi16_eq_sdiv`, and `remi16_eq_srem`, with `INT_MIN / -1 = INT_MIN`).
   - Arguments: `R12` (dividend / numerator), `R13` (divisor / denominator).
   - Return value: `R12` (quotient or remainder; `R13` holds remainder on exit from `__m2h_udivmod`).
 

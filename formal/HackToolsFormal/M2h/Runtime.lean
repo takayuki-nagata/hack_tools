@@ -367,9 +367,10 @@ theorem udivmod16Loop_mul_add (k : Nat) (a b q r : BitVec 16) :
     dsimp only [] at hstep
     rw [hstep, udivStep_mul_add]
 
-/-- **Theorem 1 (Euclidean Division Identity for `divu16` & `remu16`)**:
+/-- **Theorem 1 (Modular Unsigned Division Identity for `divu16` & `remu16`)**:
     For all $2^{32}$ pairs `(a, b : BitVec 16)` with `b ≠ 0#16`, the quotient `divu16 a b`
-    and remainder `remu16 a b` satisfy the exact division identity `b * divu16 a b + remu16 a b = a`. -/
+    and remainder `remu16 a b` satisfy `b * divu16 a b + remu16 a b = a`.
+    See `divu16_eq_udiv` and `remu16_eq_umod` below for the exact non-modular characterization. -/
 theorem divu16_mul_add_remu16 (a b : BitVec 16) (hb : b ≠ 0#16) :
     b * divu16 a b + remu16 a b = a := by
   have hne : (b == 0#16) = false := beq_eq_false_iff_ne.mpr hb
@@ -470,15 +471,207 @@ private theorem signed_div_rem_alg (a b q r : BitVec 16)
   rw [← hlhs]
   exact halg
 
-/-- **Theorem 3 (Signed Euclidean Division Identity for `divi16` & `remi16`)**:
+/-- **Theorem 3 (Modular Signed Division Identity for `divi16` & `remi16`)**:
     For all $2^{32}$ signed 16-bit pairs `(a, b : BitVec 16)` with `b ≠ 0#16`,
-    `__mspabi_divi` (`divi16 a b`) and `__mspabi_remi` (`remi16 a b`) satisfy the exact
-    Euclidean identity `b * divi16 a b + remi16 a b = a`. -/
+    `__mspabi_divi` (`divi16 a b`) and `__mspabi_remi` (`remi16 a b`) satisfy
+    `b * divi16 a b + remi16 a b = a`. See `divi16_eq_sdiv` and `remi16_eq_srem` below
+    for exact C99 truncated-division equivalence. -/
 theorem divi16_mul_add_remi16 (a b : BitVec 16) (hb : b ≠ 0#16) :
     b * divi16 a b + remi16 a b = a := by
   have hbAbs : (if b.msb then -b else b) ≠ 0#16 := by bv_decide
   exact signed_div_rem_alg a b _ _
     (divu16_mul_add_remu16 (if a.msb then -a else a) (if b.msb then -b else b) hbAbs)
+
+/-! #### Exact Non-Modular Characterization (`divu16 = a / b`, `divi16 = a.sdiv b`, C99 Truncated Division) -/
+
+private theorem udivStepQ_width_bound (a b q r maxR : BitVec 16)
+    (hmsb : maxR.msb = false) (hq : BitVec.ule q maxR = true) :
+    BitVec.ule (udivStepQ a b q r) ((maxR + maxR) + 1#16) = true := by
+  simp only [udivStepQ, udivGe]
+  bv_decide
+
+private theorem msb_false_toNat_lt (x : BitVec 16) (h : x.msb = false) :
+    x.toNat < 32768 := by
+  rw [BitVec.msb_eq_decide] at h
+  simp only [decide_eq_false_iff_not, Nat.not_le] at h
+  exact h
+
+private theorem toNat_add_self_of_msb_false (x : BitVec 16) (h : x.msb = false) :
+    (x + x).toNat = 2 * x.toNat := by
+  have hlt := msb_false_toNat_lt x h
+  rw [BitVec.toNat_add]
+  omega
+
+private theorem toNat_add_self_add_one_of_msb_false (x : BitVec 16) (h : x.msb = false) :
+    ((x + x) + 1#16).toNat = 2 * x.toNat + 1 := by
+  have hlt := msb_false_toNat_lt x h
+  rw [BitVec.toNat_add, toNat_add_self_of_msb_false x h]
+  simp only [BitVec.toNat_ofNat]
+  omega
+
+/-- Exact `Nat`-level single-step division invariant (no mod $2^{16}$ wraparound when `q, r < 32768`). -/
+private theorem udivStep_mul_add_nat (a b q r : BitVec 16)
+    (hq : q.msb = false) (hr : r.msb = false) :
+    b.toNat * (udivStepQ a b q r).toNat + (udivStepR a b r).toNat =
+      2 * (b.toNat * q.toNat + r.toNat) + (if a.msb then 1 else 0) := by
+  unfold udivStepQ udivStepR
+  dsimp only []
+  have hr2 : (if a.msb then (r + r) + 1#16 else r + r).toNat =
+      2 * r.toNat + (if a.msb then 1 else 0) := by
+    cases a.msb
+    · simp [toNat_add_self_of_msb_false r hr]
+    · simp [toNat_add_self_add_one_of_msb_false r hr]
+  generalize hr2_eq : (if a.msb then (r + r) + 1#16 else r + r) = r2 at hr2 ⊢
+  have hq0 : (q + q).toNat = 2 * q.toNat := toNat_add_self_of_msb_false q hq
+  have hq1 : ((q + q) + 1#16).toNat = 2 * q.toNat + 1 := toNat_add_self_add_one_of_msb_false q hq
+  cases hge : udivGe r2 b with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, hq0, hr2]
+    have hmul : b.toNat * (2 * q.toNat) = 2 * (b.toNat * q.toNat) := Nat.mul_left_comm _ _ _
+    omega
+  | true =>
+    have hule : BitVec.ule b r2 = true := by rw [← udivmod_cmp_equiv]; exact hge
+    have hble : b.toNat ≤ r2.toNat := by
+      simpa [BitVec.ule] using hule
+    have hsub : (r2 - b).toNat = r2.toNat - b.toNat := by
+      have hr2lt : r2.toNat < 65536 := r2.isLt
+      rw [BitVec.toNat_sub]
+      omega
+    simp only [↓reduceIte, hq1, hsub, hr2]
+    have hmul : b.toNat * (2 * q.toNat + 1) = 2 * (b.toNat * q.toNat) + b.toNat := by
+      rw [Nat.mul_add, Nat.mul_one, Nat.mul_left_comm]
+    omega
+
+/-- `Nat`-level bit-shift accumulator matching `shiftInLoop` without modular truncation. -/
+private def shiftInNat : Nat → BitVec 16 → Nat → Nat
+  | 0, _, acc => acc
+  | n + 1, a, acc => shiftInNat n (a + a) (2 * acc + (if a.msb then 1 else 0))
+
+private theorem shiftInNat_eq_shiftInLoop_toNat (k : Nat) (a acc maxR : BitVec 16)
+    (hacc : BitVec.ule acc maxR = true)
+    (hmax : ∀ j < k, (iterMaxR j maxR).msb = false) :
+    shiftInNat k a acc.toNat = (shiftInLoop k a acc).toNat := by
+  induction k generalizing a acc maxR with
+  | zero => simp [shiftInNat, shiftInLoop]
+  | succ n ih =>
+    have hm0 : maxR.msb = false := hmax 0 (Nat.zero_lt_succ n)
+    have hamsb : acc.msb = false := maxR_msb_implies_r_msb_false acc maxR hm0 hacc
+    have hnext_toNat :
+        ((acc + acc) + (if a.msb then 1#16 else 0#16)).toNat =
+          2 * acc.toNat + (if a.msb then 1 else 0) := by
+      cases a.msb
+      · simp [toNat_add_self_of_msb_false acc hamsb]
+      · simp [toNat_add_self_add_one_of_msb_false acc hamsb]
+    have hnext_le :
+        BitVec.ule ((acc + acc) + (if a.msb then 1#16 else 0#16)) ((maxR + maxR) + 1#16) = true := by
+      cases a.msb <;> (simp only [Bool.false_eq_true, ↓reduceIte]; bv_decide)
+    have hmax' : ∀ j < n, (iterMaxR j ((maxR + maxR) + 1#16)).msb = false :=
+      fun j hj => hmax (j + 1) (by omega)
+    simp only [shiftInNat, shiftInLoop]
+    rw [← hnext_toNat]
+    exact ih (a + a) ((acc + acc) + (if a.msb then 1#16 else 0#16)) ((maxR + maxR) + 1#16) hnext_le hmax'
+
+private theorem udivmod16Loop_mul_add_nat (k : Nat) (a b q r maxR : BitVec 16)
+    (hq : BitVec.ule q maxR = true)
+    (hr : BitVec.ule r maxR = true)
+    (hmax : ∀ j < k, (iterMaxR j maxR).msb = false) :
+    let res := udivmod16Loop k a b q r
+    b.toNat * res.1.toNat + res.2.toNat = shiftInNat k a (b.toNat * q.toNat + r.toNat) := by
+  induction k generalizing a q r maxR with
+  | zero => simp [udivmod16Loop, shiftInNat]
+  | succ n ih =>
+    have hm0 : maxR.msb = false := hmax 0 (Nat.zero_lt_succ n)
+    have hqmsb : q.msb = false := maxR_msb_implies_r_msb_false q maxR hm0 hq
+    have hrmsb : r.msb = false := maxR_msb_implies_r_msb_false r maxR hm0 hr
+    have hq' := udivStepQ_width_bound a b q r maxR hm0 hq
+    have hr' := udivStepR_width_bound a b r maxR hm0 hr
+    have hmax' : ∀ j < n, (iterMaxR j ((maxR + maxR) + 1#16)).msb = false :=
+      fun j hj => hmax (j + 1) (by omega)
+    have hstep := udivStep_mul_add_nat a b q r hqmsb hrmsb
+    simp only [udivmod16Loop, shiftInNat]
+    rw [← hstep]
+    exact ih (a + a) (udivStepQ a b q r) (udivStepR a b r) ((maxR + maxR) + 1#16) hq' hr' hmax'
+
+/-- Exact non-modular `Nat` division identity for `divu16` and `remu16` (`b ≠ 0#16`). -/
+theorem divu16_mul_add_remu16_nat (a b : BitVec 16) (hb : b ≠ 0#16) :
+    b.toNat * (divu16 a b).toNat + (remu16 a b).toNat = a.toNat := by
+  have hne : (b == 0#16) = false := beq_eq_false_iff_ne.mpr hb
+  have h0le : BitVec.ule 0#16 0#16 = true := by decide
+  have hmax16 : ∀ j < 16, (iterMaxR j 0#16).msb = false := by decide
+  unfold divu16 remu16 udivmod16
+  simp only [hne, Bool.false_eq_true, ↓reduceIte]
+  have halg := udivmod16Loop_mul_add_nat 16 a b 0#16 0#16 0#16 h0le h0le hmax16
+  dsimp only [] at halg
+  have hzero : b.toNat * (0#16).toNat + (0#16).toNat = (0#16).toNat := by simp
+  rw [hzero, shiftInNat_eq_shiftInLoop_toNat 16 a 0#16 0#16 h0le hmax16, shiftInLoop_16_zero] at halg
+  exact halg
+
+/-- **Exact Unsigned Division Theorem (`divu16 = a / b`)**:
+    For all $2^{32}$ pairs `(a, b : BitVec 16)` with `b ≠ 0#16`, `divu16 a b` equals
+    exact unsigned `BitVec` division `a / b` (uniquely determining the quotient). -/
+theorem divu16_eq_udiv (a b : BitVec 16) (hb : b ≠ 0#16) :
+    divu16 a b = a / b := by
+  have halg := divu16_mul_add_remu16_nat a b hb
+  have hlt : (remu16 a b).toNat < b.toNat := by
+    simpa [BitVec.ult] using remu16_lt_divisor a b hb
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_udiv]
+  have hbpos : 0 < b.toNat := Nat.lt_of_le_of_lt (Nat.zero_le _) hlt
+  have hdiv : a.toNat / b.toNat = (divu16 a b).toNat := by
+    rw [← halg, Nat.mul_add_div hbpos, Nat.div_eq_of_lt hlt, Nat.add_zero]
+  exact hdiv.symm
+
+/-- **Exact Unsigned Remainder Theorem (`remu16 = a % b`)**:
+    For all $2^{32}$ pairs `(a, b : BitVec 16)` with `b ≠ 0#16`, `remu16 a b` equals
+    exact unsigned `BitVec` modulo `a % b`. -/
+theorem remu16_eq_umod (a b : BitVec 16) (hb : b ≠ 0#16) :
+    remu16 a b = a % b := by
+  have halg := divu16_mul_add_remu16_nat a b hb
+  have hlt : (remu16 a b).toNat < b.toNat := by
+    simpa [BitVec.ult] using remu16_lt_divisor a b hb
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_umod]
+  have hmod : a.toNat % b.toNat = (remu16 a b).toNat := by
+    rw [← halg, Nat.mul_add_mod, Nat.mod_eq_of_lt hlt]
+  exact hmod.symm
+
+/-- **Exact Signed C99 Truncated Division Theorem (`divi16 = a.sdiv b`)**:
+    For all $2^{32}$ pairs `(a, b : BitVec 16)` with `b ≠ 0#16` (including `INT_MIN / -1`,
+    which wraps to `0x8000 = INT_MIN`), `divi16 a b` equals exact C99 truncated signed
+    division `BitVec.sdiv a b`. -/
+theorem divi16_eq_sdiv (a b : BitVec 16) (hb : b ≠ 0#16) :
+    divi16 a b = a.sdiv b := by
+  have hbAbs : (if b.msb then -b else b) ≠ 0#16 := by bv_decide
+  have hq : (udivmod16 (if a.msb then -a else a) (if b.msb then -b else b)).1 =
+      (if a.msb then -a else a) / (if b.msb then -b else b) :=
+    divu16_eq_udiv (if a.msb then -a else a) (if b.msb then -b else b) hbAbs
+  unfold divi16
+  dsimp only []
+  rw [hq]
+  unfold BitVec.sdiv
+  cases ha : a.msb <;> cases hbm : b.msb <;> rfl
+
+/-- **Exact Signed C99 Truncated Remainder Theorem (`remi16 = a.srem b`)**:
+    For all $2^{32}$ pairs `(a, b : BitVec 16)` with `b ≠ 0#16` (including `INT_MIN % -1 = 0`),
+    `remi16 a b` equals exact C99 truncated signed remainder `BitVec.srem a b` (sign matches
+    dividend `a` and `|r| < |b|`). -/
+theorem remi16_eq_srem (a b : BitVec 16) (hb : b ≠ 0#16) :
+    remi16 a b = a.srem b := by
+  have hbAbs : (if b.msb then -b else b) ≠ 0#16 := by bv_decide
+  have hr : (udivmod16 (if a.msb then -a else a) (if b.msb then -b else b)).2 =
+      (if a.msb then -a else a) % (if b.msb then -b else b) :=
+    remu16_eq_umod (if a.msb then -a else a) (if b.msb then -b else b) hbAbs
+  unfold remi16
+  dsimp only []
+  rw [hr]
+  unfold BitVec.srem
+  cases ha : a.msb <;> cases hbm : b.msb <;> rfl
+
+/-- Explicit `INT_MIN / -1` boundary behavior: `divi16 0x8000 (-1) = 0x8000` and `remi16 0x8000 (-1) = 0`. -/
+theorem divi16_intMin_negOne :
+    divi16 0x8000#16 (-1#16) = 0x8000#16 ∧ remi16 0x8000#16 (-1#16) = 0#16 := by
+  rw [divi16_eq_sdiv _ _ (by decide), remi16_eq_srem _ _ (by decide)]
+  decide
 
 /-- For non-negative signed 16-bit operands (`a.msb = false`, `b.msb = false`),
     `divi16` and `remi16` agree identically with unsigned `divu16` and `remu16`. -/

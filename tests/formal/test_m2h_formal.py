@@ -212,11 +212,11 @@ def _run_hack_vm(
     pc = 0
     ram: dict[int, int] = dict(init_ram)
     rom_len = len(rom)
+    halted = False
 
     for _ in range(max_cycles):
-        if pc < 0 or pc >= rom_len:
-            break
-        instr = rom[pc]
+        # Match Lean HackCpuFormal.Hack.fetchRom: out-of-bounds ROM reads return 0 (@0)
+        instr = rom[pc] if 0 <= pc < rom_len else 0
         if (instr & 0x8000) == 0:
             a_reg = instr & 0x7FFF
             pc = (pc + 1) & 0xFFFF
@@ -259,11 +259,19 @@ def _run_hack_vm(
             or (bool(j_bits & 0x1) and (not ng) and (not zr))
         )
         next_pc = old_a if jump else ((pc + 1) & 0xFFFF)
-        # Detect __HALT self-loop: @__HALT; 0;JMP where target == pc - 1
-        if jump and next_pc == pc - 1:
+        # Detect canonical __HALT self-loop: @haltAddr; 0;JMP (0xEA87) matching
+        # HackToolsFormal.Hack.runVm_halt_two_step_invariant
+        if (
+            instr == 0xEA87
+            and next_pc == pc - 1
+            and 0 <= next_pc < rom_len
+            and rom[next_pc] == next_pc
+        ):
+            halted = True
             break
         pc = next_pc
 
+    assert halted, f"Hack VM did not reach __HALT within {max_cycles} cycles (pc={pc})"
     return ram
 
 

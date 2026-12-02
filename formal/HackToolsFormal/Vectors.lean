@@ -424,6 +424,15 @@ def genM2hRuntimeVectors : List String := Id.run do
     out := out ++ [s!"SLL|{hex4 x}|{hex4 n}|{hex4 (sll16 x n)}"]
 
   -- End-to-End Transpiled Snippet Execution Vectors (`E2E|<name>|<exp_r12_hex>|<msp430_asm_joined>`)
+  let stack5thExp : BitVec 16 :=
+    let s0 : M2h.State := ({} : M2h.State).writeReg .r1 16384#16
+    let s1 := execPush s0 5#16          -- push.w #5
+    let s2 := execPush s1 0#16          -- call #add5 pushes return address at SP-2
+    let arg5 := s2.mem ((s2.readReg .r1 + 2#16).truncate 15) -- 2(r1)
+    let r12 := BinAluOp.add.eval .word 2#16 1#16
+    let r12 := BinAluOp.add.eval .word 3#16 r12
+    let r12 := BinAluOp.add.eval .word 4#16 r12
+    BinAluOp.add.eval .word arg5 r12
   let e2eCases : List (String × BitVec 16 × List String) :=
     [ ("ucmp_ffff_gt_1_jhs",
        if BranchKind.jhs.eval (evalCmp .word 0x0001#16 0xFFFF#16) then 1#16 else 0#16,
@@ -432,7 +441,7 @@ def genM2hRuntimeVectors : List String := Id.run do
        if BranchKind.jl.eval (evalCmp .word 10000#16 (-30000#16)) then 1#16 else 0#16,
        ["main:", "mov.w #-30000, r12", "mov.w #10000, r13", "cmp.w r13, r12", "jl .L_SOK", "mov.w #0, r12", "ret", ".L_SOK:", "mov.w #1, r12", "ret"])
     , ("stack_5th_arg_stride2",
-       15#16,
+       stack5thExp,
        ["add5:", "add.w r13, r12", "add.w r14, r12", "add.w r15, r12", "add.w 2(r1), r12", "ret",
         "main:", "push.w #5", "mov.w #1, r12", "mov.w #2, r13", "mov.w #3, r14", "mov.w #4, r15", "call #add5", "add.w #2, r1", "ret"])
     , ("rra_byte_sign_extend_0x80",

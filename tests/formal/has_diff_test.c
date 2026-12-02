@@ -115,6 +115,10 @@ static int run_code_vectors(const char *vec_path) {
     }
 
     fclose(fp);
+    if (checked == 0) {
+        fprintf(stderr, "ERROR: no vectors checked in %s\n", vec_path);
+        return 1;
+    }
     printf("[has_diff_test] %s: PASSED (%d vectors)\n", vec_path, checked);
     return 0;
 }
@@ -356,6 +360,10 @@ static int run_assembler_vectors(const char *vec_path) {
         fclose(asm_fp);
     }
     fclose(fp);
+    if (cases_checked == 0) {
+        fprintf(stderr, "ERROR: no assembler cases checked in %s\n", vec_path);
+        return 1;
+    }
     printf("[has_diff_test] %s: PASSED (%d programs x 3 formats)\n", vec_path, cases_checked);
     return 0;
 }
